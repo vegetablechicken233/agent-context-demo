@@ -23,8 +23,8 @@ public final class MemoryStore {
     public static final int DEFAULT_TOKEN_BUDGET = 1200;
     public static final int DEFAULT_MAX_ACTIVE_REFS = 6;
     public static final int DEFAULT_MAX_ACTIVE_CONCLUSIONS = 8;
-    private static final Set<String> ALLOWED_NARROW_DIMENSIONS = Set.of("store_id", "category_code", "tag");
-    private static final Set<String> ALLOWED_GROUP_BY_FIELDS = Set.of("category_code", "store_id", "tag", "group_id");
+    private static final Set<String> ALLOWED_NARROW_DIMENSIONS = Set.of("cluster_id", "category_code", "tag");
+    private static final Set<String> ALLOWED_GROUP_BY_FIELDS = Set.of("category_code", "cluster_id", "tag", "group_id");
 
     public static final Comparator<String> UTF8_ORDER = (a, b) ->
             Arrays.compareUnsigned(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
@@ -165,14 +165,14 @@ public final class MemoryStore {
         public final String groupId;
         public final String categoryCode;
         public final List<String> tags;
-        public final String storeId;
+        public final String clusterId;
         public final Map<String, Object> metrics;
 
-        public DatasetRow(String groupId, String categoryCode, List<String> tags, String storeId, Map<String, Object> metrics) {
+        public DatasetRow(String groupId, String categoryCode, List<String> tags, String clusterId, Map<String, Object> metrics) {
             this.groupId = groupId;
             this.categoryCode = categoryCode;
             this.tags = tags == null ? List.of() : new ArrayList<>(tags);
-            this.storeId = storeId == null ? "" : storeId;
+            this.clusterId = clusterId == null ? "" : clusterId;
             this.metrics = metrics == null ? Map.of() : new LinkedHashMap<>(metrics);
         }
 
@@ -181,7 +181,7 @@ public final class MemoryStore {
             m.put("group_id", groupId);
             m.put("category_code", categoryCode);
             m.put("tags", tags);
-            m.put("store_id", storeId);
+            m.put("cluster_id", clusterId);
             m.put("metrics", metrics);
             return m;
         }
@@ -196,11 +196,11 @@ public final class MemoryStore {
                     tags.add(item instanceof String ts ? ts : "");
                 }
             }
-            String sid = raw.get("store_id") instanceof String s ? s : "";
+            String cid = raw.get("cluster_id") instanceof String s ? s : "";
             Map<String, Object> metrics = raw.get("metrics") instanceof Map<?, ?> mp
                     ? (Map<String, Object>) mp
                     : Map.of();
-            return new DatasetRow(gid, cat, tags, sid, metrics);
+            return new DatasetRow(gid, cat, tags, cid, metrics);
         }
     }
 
@@ -461,7 +461,7 @@ public final class MemoryStore {
         Set<String> seen = new HashSet<>();
         List<DatasetRow> validated = new ArrayList<>(rows.size());
         Map<String, Integer> tagCounts = new TreeMap<>();
-        boolean allHaveStoreId = true;
+        boolean allHaveClusterId = true;
 
         for (int idx = 0; idx < rows.size(); idx++) {
             DatasetRow row = rows.get(idx);
@@ -494,8 +494,8 @@ public final class MemoryStore {
                 appendAudit(s, "integrity_blocked", turn, source, "", Map.of("error_code", "INTEGRITY_INVALID_ROW", "row_index", idx, "reason", "missing tags"));
                 return blockedError("INTEGRITY_INVALID_ROW", "第 " + idx + " 行缺失有效业务标签 tags，拒绝入库并阻断后续全量结论生成");
             }
-            if (row.storeId == null || row.storeId.isBlank()) {
-                allHaveStoreId = false;
+            if (row.clusterId == null || row.clusterId.isBlank()) {
+                allHaveClusterId = false;
             }
             validated.add(row);
             for (String tag : row.tags) {
@@ -518,8 +518,8 @@ public final class MemoryStore {
         List<String> sampleIds = sortedIds.subList(0, Math.min(3, sortedIds.size()));
 
         Set<String> availDims = new HashSet<>(Set.of("category_code", "tag"));
-        if (allHaveStoreId) {
-            availDims.add("store_id");
+        if (allHaveClusterId) {
+            availDims.add("cluster_id");
         }
 
         Map<String, Object> snap = (filtersSnapshot != null) ? new TreeMap<>(filtersSnapshot) : currentSnapshot(s);
@@ -728,7 +728,7 @@ public final class MemoryStore {
         return new LoadResult(new ArrayList<>(rows), null);
     }
 
-    private record EffectiveFilters(String category, String tag, String storeId, Map<String, Object> error) {}
+    private record EffectiveFilters(String category, String tag, String clusterId, Map<String, Object> error) {}
 
     private EffectiveFilters resolveNarrowedFilters(
             SessionState s,
@@ -736,17 +736,17 @@ public final class MemoryStore {
             boolean allowStale,
             String filterCat,
             String filterTag,
-            String filterStore,
+            String filterCluster,
             int turn,
             String consumerAgent
     ) {
         if (allowStale || !"narrowed".equals(header.reuseState)) {
-            return new EffectiveFilters(filterCat, filterTag, filterStore, null);
+            return new EffectiveFilters(filterCat, filterTag, filterCluster, null);
         }
         String effCat = filterCat;
         String effTag = filterTag;
-        String effStore = filterStore;
-        for (String dim : List.of("category_code", "tag", "store_id")) {
+        String effCluster = filterCluster;
+        for (String dim : List.of("category_code", "tag", "cluster_id")) {
             if (!s.filters.containsKey(dim) || header.filtersSnapshot.containsKey(dim)) {
                 continue;
             }
@@ -754,7 +754,7 @@ public final class MemoryStore {
             String currentVal = switch (dim) {
                 case "category_code" -> effCat;
                 case "tag" -> effTag;
-                default -> effStore;
+                default -> effCluster;
             };
             if (!currentVal.isEmpty() && !currentVal.equals(reqVal)) {
                 appendAudit(s, "filter_conflict_blocked", turn, consumerAgent, header.refId, Map.of(
@@ -766,10 +766,10 @@ public final class MemoryStore {
             switch (dim) {
                 case "category_code" -> effCat = reqVal;
                 case "tag" -> effTag = reqVal;
-                default -> effStore = reqVal;
+                default -> effCluster = reqVal;
             }
         }
-        return new EffectiveFilters(effCat, effTag, effStore, null);
+        return new EffectiveFilters(effCat, effTag, effCluster, null);
     }
 
     @SuppressWarnings("unchecked")
@@ -850,7 +850,7 @@ public final class MemoryStore {
                 err.put("ok", false);
                 err.put("blocked", false);
                 err.put("error_code", "INVALID_GROUP_BY");
-                err.put("message", "不支持的 group_by 字段: " + groupBy + "，仅支持 category_code、store_id、tag、group_id");
+                err.put("message", "不支持的 group_by 字段: " + groupBy + "，仅支持 category_code、cluster_id、tag、group_id");
                 return err;
             }
             boolean allowStale = Boolean.TRUE.equals(args.get("allow_stale"));
@@ -865,7 +865,7 @@ public final class MemoryStore {
                     s, srcHeader, allowStale,
                     str(args.get("filter_category")),
                     str(args.get("filter_tag")),
-                    str(args.get("filter_store_id")),
+                    str(args.get("filter_cluster_id")),
                     turn, consumerAgent
             );
             if (eff.error() != null) {
@@ -881,7 +881,7 @@ public final class MemoryStore {
                 }
                 otherHeader = s.allDataRefs.get(intersectRefId);
                 eff = resolveNarrowedFilters(
-                        s, otherHeader, allowStale, eff.category(), eff.tag(), eff.storeId(), turn, consumerAgent
+                        s, otherHeader, allowStale, eff.category(), eff.tag(), eff.clusterId(), turn, consumerAgent
                 );
                 if (eff.error() != null) {
                     return eff.error();
@@ -900,7 +900,7 @@ public final class MemoryStore {
                                 mergedTags.add(t);
                             }
                         }
-                        intersected.add(new DatasetRow(r.groupId, r.categoryCode, mergedTags, r.storeId, r.metrics));
+                        intersected.add(new DatasetRow(r.groupId, r.categoryCode, mergedTags, r.clusterId, r.metrics));
                     }
                 }
                 rows = intersected;
@@ -916,7 +916,7 @@ public final class MemoryStore {
             for (DatasetRow r : rows) {
                 if (!eff.category().isEmpty() && !eff.category().equals(r.categoryCode)) continue;
                 if (!eff.tag().isEmpty() && !r.tags.contains(eff.tag())) continue;
-                if (!eff.storeId().isEmpty() && !eff.storeId().equals(r.storeId)) continue;
+                if (!eff.clusterId().isEmpty() && !eff.clusterId().equals(r.clusterId)) continue;
                 if (allowedIds != null && !allowedIds.contains(r.groupId)) continue;
                 filtered.add(r);
             }
@@ -933,7 +933,7 @@ public final class MemoryStore {
                 Map<String, List<DatasetRow>> buckets = new TreeMap<>(UTF8_ORDER);
                 for (DatasetRow r : filtered) {
                     switch (groupBy) {
-                        case "store_id" -> buckets.computeIfAbsent(r.storeId, k -> new ArrayList<>()).add(r);
+                        case "cluster_id" -> buckets.computeIfAbsent(r.clusterId, k -> new ArrayList<>()).add(r);
                         case "category_code" -> buckets.computeIfAbsent(r.categoryCode, k -> new ArrayList<>()).add(r);
                         case "group_id" -> buckets.computeIfAbsent(r.groupId, k -> new ArrayList<>()).add(r);
                         case "tag" -> {
@@ -947,17 +947,24 @@ public final class MemoryStore {
                 for (Map.Entry<String, List<DatasetRow>> e : buckets.entrySet()) {
                     List<DatasetRow> bRows = e.getValue();
                     int n = bRows.size();
-                    double sumResp = 0, sumScore = 0, sumAmt = 0;
+                    Map<String, Double> metricSums = new TreeMap<>(UTF8_ORDER);
                     for (DatasetRow x : bRows) {
-                        sumResp += numVal(x.metrics.get("response_sec"));
-                        sumScore += numVal(x.metrics.get("complaint_score"));
-                        sumAmt += numVal(x.metrics.get("order_amount"));
+                        for (Map.Entry<String, Object> me : x.metrics.entrySet()) {
+                            if (me.getValue() instanceof Number num) {
+                                metricSums.merge(me.getKey(), num.doubleValue(), Double::sum);
+                            }
+                        }
+                    }
+                    Map<String, Object> avgMetrics = new LinkedHashMap<>();
+                    Map<String, Object> sumMetrics = new LinkedHashMap<>();
+                    for (Map.Entry<String, Double> me : metricSums.entrySet()) {
+                        avgMetrics.put(me.getKey(), roundHalfAway(me.getValue() / n, 2));
+                        sumMetrics.put(me.getKey(), roundHalfAway(me.getValue(), 2));
                     }
                     Map<String, Object> stats = new LinkedHashMap<>();
                     stats.put("count", n);
-                    stats.put("avg_response_sec", Math.round((sumResp / n) * 100.0) / 100.0);
-                    stats.put("avg_complaint_score", Math.round((sumScore / n) * 100.0) / 100.0);
-                    stats.put("sum_order_amount", Math.round(sumAmt * 100.0) / 100.0);
+                    stats.put("avg_metrics", avgMetrics);
+                    stats.put("sum_metrics", sumMetrics);
                     grouped.put(e.getKey(), stats);
                 }
             }
@@ -973,7 +980,7 @@ public final class MemoryStore {
                 }
                 if (!eff.category().isEmpty()) derivedSnap.put("category_code", eff.category());
                 if (!eff.tag().isEmpty()) derivedSnap.put("tag", eff.tag());
-                if (!eff.storeId().isEmpty()) derivedSnap.put("store_id", eff.storeId());
+                if (!eff.clusterId().isEmpty()) derivedSnap.put("cluster_id", eff.clusterId());
                 if (allowedIds != null) {
                     List<String> sortedAllowed = new ArrayList<>(allowedIds);
                     sortedAllowed.sort(UTF8_ORDER);
@@ -1054,7 +1061,7 @@ public final class MemoryStore {
         List<DatasetRow> rows = s.datasetRows.get(refId);
         if (rows != null && !rows.isEmpty()) {
             DatasetRow first = rows.get(0);
-            rows.set(0, new DatasetRow(first.groupId, first.categoryCode, List.of("篡改标签"), first.storeId, first.metrics));
+            rows.set(0, new DatasetRow(first.groupId, first.categoryCode, List.of("篡改标签"), first.clusterId, first.metrics));
         }
     }
 
@@ -1075,7 +1082,11 @@ public final class MemoryStore {
         return o instanceof Number n ? n.intValue() : def;
     }
 
-    private static double numVal(Object o) {
-        return o instanceof Number n ? n.doubleValue() : 0.0;
+    private static double roundHalfAway(double value, int digits) {
+        double scale = Math.pow(10.0, digits);
+        if (value >= 0) {
+            return Math.floor(value * scale + 0.5) / scale;
+        }
+        return -Math.floor(-value * scale + 0.5) / scale;
     }
 }

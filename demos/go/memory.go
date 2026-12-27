@@ -24,14 +24,14 @@ const (
 )
 
 var allowedNarrowDimensions = map[string]bool{
-	"store_id":      true,
+	"cluster_id":    true,
 	"category_code": true,
 	"tag":           true,
 }
 
 var allowedGroupByFields = map[string]bool{
 	"category_code": true,
-	"store_id":      true,
+	"cluster_id":    true,
 	"tag":           true,
 	"group_id":      true,
 }
@@ -410,7 +410,7 @@ type DatasetRow struct {
 	GroupID      string         `json:"group_id"`
 	CategoryCode string         `json:"category_code"`
 	Tags         []string       `json:"tags"`
-	StoreID      string         `json:"store_id"`
+	ClusterID    string         `json:"cluster_id"`
 	Metrics      map[string]any `json:"metrics"`
 }
 
@@ -427,7 +427,7 @@ func (r DatasetRow) ToMap() map[string]any {
 		"group_id":      r.GroupID,
 		"category_code": r.CategoryCode,
 		"tags":          tags,
-		"store_id":      r.StoreID,
+		"cluster_id":    r.ClusterID,
 		"metrics":       metrics,
 	}
 }
@@ -720,7 +720,7 @@ func (m *MemoryStore) StoreDataset(sessionID, source string, rows []DatasetRow, 
 	seen := make(map[string]bool, len(rows))
 	validated := make([]DatasetRow, 0, len(rows))
 	tagCounts := make(map[string]int)
-	allHaveStoreID := true
+	allHaveClusterID := true
 
 	for idx, row := range rows {
 		gid := strings.TrimSpace(row.GroupID)
@@ -772,8 +772,8 @@ func (m *MemoryStore) StoreDataset(sessionID, source string, rows []DatasetRow, 
 				"message":    fmt.Sprintf("第 %d 行缺失有效业务标签 tags，拒绝入库并阻断后续全量结论生成", idx),
 			}
 		}
-		if strings.TrimSpace(row.StoreID) == "" {
-			allHaveStoreID = false
+		if strings.TrimSpace(row.ClusterID) == "" {
+			allHaveClusterID = false
 		}
 
 		seen[gid] = true
@@ -787,7 +787,7 @@ func (m *MemoryStore) StoreDataset(sessionID, source string, rows []DatasetRow, 
 			GroupID:      row.GroupID,
 			CategoryCode: row.CategoryCode,
 			Tags:         tagsCopy,
-			StoreID:      row.StoreID,
+			ClusterID:    row.ClusterID,
 			Metrics:      metricsCopy,
 		})
 		for _, tag := range tagsCopy {
@@ -818,8 +818,8 @@ func (m *MemoryStore) StoreDataset(sessionID, source string, rows []DatasetRow, 
 	copy(sampleIDs, sortedIDs[:sampleLen])
 
 	availDims := map[string]bool{"category_code": true, "tag": true}
-	if allHaveStoreID {
-		availDims["store_id"] = true
+	if allHaveClusterID {
+		availDims["cluster_id"] = true
 	}
 
 	snap := make(map[string]any)
@@ -1020,24 +1020,24 @@ func (m *MemoryStore) SyncMemory(p SyncMemoryParams) map[string]any {
 }
 
 type RetrieveMemoryParams struct {
-	SessionID      string
-	Mode           string
-	RefID          string
-	IntersectRefID string
-	FilterCategory string
-	FilterTag      string
-	FilterStoreID  string
-	FilterGroupIDs []string
-	GroupBy        string
-	Limit          *int
-	SaveAsRef      bool
-	AllowStale     bool
-	ConsumerAgent  string
-	RawKey         string
-	Keyword        string
-	Tag            string
-	FilterTurn     *int
-	Turn           int
+	SessionID       string
+	Mode            string
+	RefID           string
+	IntersectRefID  string
+	FilterCategory  string
+	FilterTag       string
+	FilterClusterID string
+	FilterGroupIDs  []string
+	GroupBy         string
+	Limit           *int
+	SaveAsRef       bool
+	AllowStale      bool
+	ConsumerAgent   string
+	RawKey          string
+	Keyword         string
+	Tag             string
+	FilterTurn      *int
+	Turn            int
 }
 
 func (m *MemoryStore) loadAndVerifyRows(s *sessionState, refID string, allowStale bool, turn int, consumerAgent string) ([]DatasetRow, map[string]any) {
@@ -1116,12 +1116,12 @@ func (m *MemoryStore) resolveNarrowedFilters(
 	s *sessionState,
 	header *DataRefHeader,
 	allowStale bool,
-	filterCat, filterTag, filterStore string,
+	filterCat, filterTag, filterCluster string,
 	turn int,
 	consumerAgent string,
 ) (string, string, string, map[string]any) {
 	if allowStale || header.ReuseState != "narrowed" {
-		return filterCat, filterTag, filterStore, nil
+		return filterCat, filterTag, filterCluster, nil
 	}
 	checkDim := func(dim, current string) (string, map[string]any) {
 		val, inCur := s.filters[dim]
@@ -1152,22 +1152,22 @@ func (m *MemoryStore) resolveNarrowedFilters(
 	if filterTag, err = checkDim("tag", filterTag); err != nil {
 		return "", "", "", err
 	}
-	if filterStore, err = checkDim("store_id", filterStore); err != nil {
+	if filterCluster, err = checkDim("cluster_id", filterCluster); err != nil {
 		return "", "", "", err
 	}
-	return filterCat, filterTag, filterStore, nil
+	return filterCat, filterTag, filterCluster, nil
 }
 
-func toFloat(v any) float64 {
+func toFloat(v any) (float64, bool) {
 	switch n := v.(type) {
 	case float64:
-		return n
+		return n, true
 	case int:
-		return float64(n)
+		return float64(n), true
 	case int64:
-		return float64(n)
+		return float64(n), true
 	default:
-		return 0
+		return 0, false
 	}
 }
 
@@ -1255,7 +1255,7 @@ func (m *MemoryStore) RetrieveMemory(p RetrieveMemoryParams) map[string]any {
 				"ok":         false,
 				"blocked":    false,
 				"error_code": "INVALID_GROUP_BY",
-				"message":    fmt.Sprintf("不支持的 group_by 字段: %s，仅支持 category_code、store_id、tag、group_id", p.GroupBy),
+				"message":    fmt.Sprintf("不支持的 group_by 字段: %s，仅支持 category_code、cluster_id、tag、group_id", p.GroupBy),
 			}
 		}
 		rows, errResp := m.loadAndVerifyRows(s, p.RefID, p.AllowStale, p.Turn, p.ConsumerAgent)
@@ -1263,8 +1263,8 @@ func (m *MemoryStore) RetrieveMemory(p RetrieveMemoryParams) map[string]any {
 			return errResp
 		}
 		srcHeader := s.allDataRefs[p.RefID]
-		effCat, effTag, effStore, conflictErr := m.resolveNarrowedFilters(
-			s, srcHeader, p.AllowStale, p.FilterCategory, p.FilterTag, p.FilterStoreID, p.Turn, p.ConsumerAgent,
+		effCat, effTag, effCluster, conflictErr := m.resolveNarrowedFilters(
+			s, srcHeader, p.AllowStale, p.FilterCategory, p.FilterTag, p.FilterClusterID, p.Turn, p.ConsumerAgent,
 		)
 		if conflictErr != nil {
 			return conflictErr
@@ -1277,8 +1277,8 @@ func (m *MemoryStore) RetrieveMemory(p RetrieveMemoryParams) map[string]any {
 				return otherErr
 			}
 			otherHeader = s.allDataRefs[p.IntersectRefID]
-			effCat, effTag, effStore, conflictErr = m.resolveNarrowedFilters(
-				s, otherHeader, p.AllowStale, effCat, effTag, effStore, p.Turn, p.ConsumerAgent,
+			effCat, effTag, effCluster, conflictErr = m.resolveNarrowedFilters(
+				s, otherHeader, p.AllowStale, effCat, effTag, effCluster, p.Turn, p.ConsumerAgent,
 			)
 			if conflictErr != nil {
 				return conflictErr
@@ -1320,7 +1320,7 @@ func (m *MemoryStore) RetrieveMemory(p RetrieveMemoryParams) map[string]any {
 			if effTag != "" && !containsStr(r.Tags, effTag) {
 				continue
 			}
-			if effStore != "" && r.StoreID != effStore {
+			if effCluster != "" && r.ClusterID != effCluster {
 				continue
 			}
 			if allowedIDs != nil && !allowedIDs[r.GroupID] {
@@ -1343,8 +1343,8 @@ func (m *MemoryStore) RetrieveMemory(p RetrieveMemoryParams) map[string]any {
 			buckets := make(map[string][]DatasetRow)
 			for _, r := range filtered {
 				switch p.GroupBy {
-				case "store_id":
-					buckets[r.StoreID] = append(buckets[r.StoreID], r)
+				case "cluster_id":
+					buckets[r.ClusterID] = append(buckets[r.ClusterID], r)
 				case "category_code":
 					buckets[r.CategoryCode] = append(buckets[r.CategoryCode], r)
 				case "group_id":
@@ -1358,17 +1358,24 @@ func (m *MemoryStore) RetrieveMemory(p RetrieveMemoryParams) map[string]any {
 			grouped = make(map[string]any, len(buckets))
 			for gval, bRows := range buckets {
 				n := len(bRows)
-				var sumResp, sumScore, sumAmt float64
+				metricSums := make(map[string]float64)
 				for _, x := range bRows {
-					sumResp += toFloat(x.Metrics["response_sec"])
-					sumScore += toFloat(x.Metrics["complaint_score"])
-					sumAmt += toFloat(x.Metrics["order_amount"])
+					for mk, mv := range x.Metrics {
+						if fv, ok := toFloat(mv); ok {
+							metricSums[mk] += fv
+						}
+					}
+				}
+				avgMetrics := make(map[string]any, len(metricSums))
+				sumMetrics := make(map[string]any, len(metricSums))
+				for mk, sv := range metricSums {
+					avgMetrics[mk] = math.Round((sv/float64(n))*100) / 100
+					sumMetrics[mk] = math.Round(sv*100) / 100
 				}
 				grouped[gval] = map[string]any{
-					"count":               n,
-					"avg_response_sec":    math.Round((sumResp/float64(n))*100) / 100,
-					"avg_complaint_score": math.Round((sumScore/float64(n))*100) / 100,
-					"sum_order_amount":    math.Round(sumAmt*100) / 100,
+					"count":       n,
+					"avg_metrics": avgMetrics,
+					"sum_metrics": sumMetrics,
 				}
 			}
 		}
@@ -1395,8 +1402,8 @@ func (m *MemoryStore) RetrieveMemory(p RetrieveMemoryParams) map[string]any {
 			if effTag != "" {
 				derivedSnap["tag"] = effTag
 			}
-			if effStore != "" {
-				derivedSnap["store_id"] = effStore
+			if effCluster != "" {
+				derivedSnap["cluster_id"] = effCluster
 			}
 			if len(p.FilterGroupIDs) > 0 {
 				uniq := make([]string, 0, len(allowedIDs))

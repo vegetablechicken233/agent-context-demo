@@ -68,9 +68,9 @@ var toolDefinitions = []map[string]any{
 				"intersect_ref_id": map[string]any{"type": "string"},
 				"filter_category":  map[string]any{"type": "string"},
 				"filter_tag":       map[string]any{"type": "string"},
-				"filter_store_id":  map[string]any{"type": "string"},
-				"filter_group_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
-				"group_by":         map[string]any{"type": "string", "enum": []string{"category_code", "store_id", "tag", "group_id"}},
+				"filter_cluster_id": map[string]any{"type": "string"},
+				"filter_group_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+				"group_by":          map[string]any{"type": "string", "enum": []string{"category_code", "cluster_id", "tag", "group_id"}},
 				"limit":            map[string]any{"type": "integer"},
 				"save_as_ref":      map[string]any{"type": "boolean"},
 				"allow_stale":      map[string]any{"type": "boolean"},
@@ -217,7 +217,7 @@ func parseRowsStrict(raw any) ([]DatasetRow, bool) {
 		}
 		gid, _ := m["group_id"].(string)
 		cat, _ := m["category_code"].(string)
-		sid, _ := m["store_id"].(string)
+		cid, _ := m["cluster_id"].(string)
 		metrics, _ := m["metrics"].(map[string]any)
 		tags, tagErr := optStrSlice(m, "tags")
 		if tagErr != "" {
@@ -227,7 +227,7 @@ func parseRowsStrict(raw any) ([]DatasetRow, bool) {
 			GroupID:      gid,
 			CategoryCode: cat,
 			Tags:         tags,
-			StoreID:      sid,
+			ClusterID:    cid,
 			Metrics:      metrics,
 		})
 	}
@@ -402,7 +402,7 @@ func (s *McpServer) HandleJSONRPC(rawReq any) map[string]any {
 			if err != "" {
 				return rpcErr(reqID, -32602, err)
 			}
-			filterStore, err := optStr(args, "filter_store_id")
+			filterCluster, err := optStr(args, "filter_cluster_id")
 			if err != "" {
 				return rpcErr(reqID, -32602, err)
 			}
@@ -456,9 +456,9 @@ func (s *McpServer) HandleJSONRPC(rawReq any) map[string]any {
 				RefID:          refID,
 				IntersectRefID: intersectRefID,
 				FilterCategory: filterCat,
-				FilterTag:      filterTag,
-				FilterStoreID:  filterStore,
-				FilterGroupIDs: filterGIDs,
+				FilterTag:       filterTag,
+				FilterClusterID: filterCluster,
+				FilterGroupIDs:  filterGIDs,
 				GroupBy:        groupBy,
 				Limit:          limPtr,
 				SaveAsRef:      saveAsRef,

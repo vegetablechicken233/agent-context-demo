@@ -59,9 +59,9 @@ public final class McpServer {
                 "intersect_ref_id", objOf("type", "string"),
                 "filter_category", objOf("type", "string"),
                 "filter_tag", objOf("type", "string"),
-                "filter_store_id", objOf("type", "string"),
+                "filter_cluster_id", objOf("type", "string"),
                 "filter_group_ids", objOf("type", "array", "items", objOf("type", "string")),
-                "group_by", objOf("type", "string", "enum", List.of("category_code", "store_id", "tag", "group_id")),
+                "group_by", objOf("type", "string", "enum", List.of("category_code", "cluster_id", "tag", "group_id")),
                 "limit", objOf("type", "integer"),
                 "save_as_ref", objOf("type", "boolean"),
                 "allow_stale", objOf("type", "boolean"),
@@ -256,7 +256,7 @@ public final class McpServer {
                         return errRpc(reqId, -32602, "Invalid or missing required string parameter: mode");
                     }
                     for (String k : List.of("ref_id", "intersect_ref_id", "filter_category", "filter_tag",
-                            "filter_store_id", "group_by", "consumer_agent", "raw_key", "keyword", "tag")) {
+                            "filter_cluster_id", "group_by", "consumer_agent", "raw_key", "keyword", "tag")) {
                         String err = validateOptStr(args, k);
                         if (err != null) return errRpc(reqId, -32602, err);
                     }

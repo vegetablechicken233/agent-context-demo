@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from context_memory_mcp import (
@@ -57,8 +57,8 @@ def _count_matching_rows(
 
 def run_baseline(fixture: Dict[str, Any]) -> Dict[str, Any]:
     """Simulate traditional Data-in-Prompt with sliding truncation & free-text compaction."""
-    w51 = fixture["dataset_w51"]
-    w52 = fixture["dataset_w52"]
+    t1_rows = fixture["dataset_t1"]
+    t2_rows = fixture["dataset_t2"]
     conclusions = fixture["turn_conclusions"]
 
     prompt_history: List[str] = []
@@ -67,8 +67,8 @@ def run_baseline(fixture: Dict[str, Any]) -> Dict[str, Any]:
     effective_turns = 0
 
     # Turn 1: serialize full 500 rows directly into prompt
-    raw_w51_text = canonical_json(w51)
-    prompt_history.append(raw_w51_text)
+    raw_t1_text = canonical_json(t1_rows)
+    prompt_history.append(raw_t1_text)
     prompt_history.append(conclusions["turn_1"])
     t1_tokens = sum(estimate_tokens(x) for x in prompt_history)
     peak_tokens = max(peak_tokens, t1_tokens)
@@ -78,7 +78,7 @@ def run_baseline(fixture: Dict[str, Any]) -> Dict[str, Any]:
         overflow_turns += 1
         budget_for_rows = int(WORKING_CONTEXT_LIMIT * 0.35)
         acc = 0
-        for row in w51:
+        for row in t1_rows:
             rt = estimate_tokens(canonical_json(row))
             if acc + rt > budget_for_rows:
                 break
@@ -86,35 +86,35 @@ def run_baseline(fixture: Dict[str, Any]) -> Dict[str, Any]:
             acc += rt
         prompt_history = [canonical_json(kept_rows_t1), conclusions["turn_1"][:90]]
     else:
-        kept_rows_t1 = list(w51)
+        kept_rows_t1 = list(t1_rows)
         effective_turns += 1
 
-    matched_ids, matched_tags = _count_matching_rows(kept_rows_t1, w51)
-    id_retention = matched_ids / len(w51)
-    tag_integrity = matched_tags / len(w51)
-    cross_agent_completeness = matched_ids / len(w51)
+    matched_ids, matched_tags = _count_matching_rows(kept_rows_t1, t1_rows)
+    id_retention = matched_ids / len(t1_rows)
+    tag_integrity = matched_tags / len(t1_rows)
+    cross_agent_completeness = matched_ids / len(t1_rows)
 
     # Turns 2-5: conclusions added; free-text summary overwrites earlier Turn 1 text without raw backup
     for key in ("turn_2", "turn_3", "turn_4", "turn_5"):
         prompt_history.append(conclusions[key])
     # Only turns 2 and 3 can still read partial truncated rows before free summary wipes details
     effective_turns += 2
-    prompt_history = ["[自由摘要] 华东区存在物流延迟、退款纠纷与服务态度投诉，已定位部分门店违规。"] + prompt_history[-2:]
+    prompt_history = ["[自由摘要] 周期 T1 存在流程问题、规则问题与服务问题三类聚类，已筛选部分质检异常群组。"] + prompt_history[-2:]
 
-    # Turn 6: time_range changed to 2026-W52, dump 320 rows into prompt -> exceeds limit again
-    raw_w52_text = canonical_json(w52)
-    t6_tokens = sum(estimate_tokens(x) for x in prompt_history) + estimate_tokens(raw_w52_text)
+    # Turn 6: time_range changed to T2, dump 320 rows into prompt -> exceeds limit again
+    raw_t2_text = canonical_json(t2_rows)
+    t6_tokens = sum(estimate_tokens(x) for x in prompt_history) + estimate_tokens(raw_t2_text)
     peak_tokens = max(peak_tokens, t6_tokens)
     if t6_tokens > WORKING_CONTEXT_LIMIT:
         overflow_turns += 1
 
     # Dynamic follow-up checks on baseline
     followup_checks = [
-        len(kept_rows_t1) == len(w51),               # 1. full ref_01 intact for downstream
-        False,                                        # 2. stale condition guard exists
-        conclusions["turn_1"] in prompt_history,      # 3. Turn 1 raw text recoverable
-        any("门店" in x for x in prompt_history),     # 4. recent summary still present
-        any("整改" in x for x in prompt_history),     # 5. latest turn conclusion present
+        len(kept_rows_t1) == len(t1_rows),                 # 1. full ref_01 intact for downstream
+        False,                                             # 2. stale condition guard exists
+        conclusions["turn_1"] in prompt_history,           # 3. Turn 1 raw text recoverable
+        any("CLUSTER_02" in x for x in prompt_history),    # 4. recent cluster summary still present
+        any("处理建议" in x for x in prompt_history),       # 5. latest turn conclusion present
     ]
     followup_accuracy = sum(1 for ok in followup_checks if ok) / len(followup_checks)
     overflow_failure_rate = overflow_turns / 8.0
@@ -154,22 +154,22 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
 
     sid = fixture["session_id"]
     conclusions = fixture["turn_conclusions"]
-    w51 = fixture["dataset_w51"]
-    qa_w51 = fixture["qa_violations_w51"]
-    w52 = fixture["dataset_w52"]
+    t1_rows = fixture["dataset_t1"]
+    qa_t1 = fixture["quality_results_t1"]
+    t2_rows = fixture["dataset_t2"]
 
     # Ground truth subsets derived strictly from fixture
-    qa_map = {r["group_id"]: r for r in qa_w51}
+    qa_map = {r["group_id"]: r for r in qa_t1}
     expected_ref03 = []
-    for r in w51:
-        if r["group_id"] in qa_map and "服务态度" in r["tags"]:
+    for r in t1_rows:
+        if r["group_id"] in qa_map and "服务问题" in r["tags"]:
             merged_tags = list(r["tags"])
             for t in qa_map[r["group_id"]]["tags"]:
                 if t not in merged_tags:
                     merged_tags.append(t)
             expected_ref03.append({**r, "tags": merged_tags})
-    expected_t4_sh01 = [r for r in expected_ref03 if r["store_id"] == "STORE-SH-01"]
-    expected_t7_service = [r for r in w52 if "服务态度" in r["tags"]]
+    expected_t4_cluster02 = [r for r in expected_ref03 if r["cluster_id"] == "CLUSTER_02"]
+    expected_t7_service = [r for r in t2_rows if "服务问题" in r["tags"]]
 
     req_seq = 10
     peak_memory_tokens = 0
@@ -184,6 +184,7 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
     followup_passed = 0
     followup_total = 0
     ref_hashes: Dict[str, str] = {}
+    ref_record_hashes: Dict[str, str] = {}
 
     def next_id() -> int:
         nonlocal req_seq
@@ -197,7 +198,7 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
         if tok > WORKING_CONTEXT_LIMIT or tok > MEMORY_TOKEN_BUDGET:
             overflow_turns += 1
 
-    # Turn 1: Data explorer stores 500 rows -> ref_01
+    # Turn 1: data_explorer stores 500 rows (T1) -> ref_01
     r = call_tool(
         server,
         next_id(),
@@ -216,12 +217,13 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
         server,
         next_id(),
         "store_dataset",
-        {"session_id": sid, "source": "data_explorer_agent", "rows": w51, "turn": 1},
+        {"session_id": sid, "source": "data_explorer", "rows": t1_rows, "turn": 1},
     )
     assert store_t1["ok"] and store_t1["ref"]["ref_id"] == "ref_01"
-    assert store_t1["ref"]["count"] == len(w51)
+    assert store_t1["ref"]["count"] == len(t1_rows)
     assert store_t1["ref"]["reuse_state"] == "exact" and store_t1["ref"]["stale"] is False
     ref_hashes["ref_01"] = store_t1["ref"]["id_hash"]
+    ref_record_hashes["ref_01"] = store_t1["ref"]["record_hash"]
 
     sync_t1 = call_tool(
         server,
@@ -232,15 +234,15 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "turn": 1,
             "conclusion_text": conclusions["turn_1"],
             "refs": ["ref_01"],
-            "tags": ["物流延迟", "退款纠纷", "服务态度"],
-            "trace_step": {"step": "turn-1 data_explorer_agent -> ref_01 (500 rows, ok)"},
+            "tags": ["流程问题", "规则问题", "服务问题"],
+            "trace_step": {"step": "turn-1 data_explorer -> ref_01 (500 rows, ok)"},
             "token_budget": MEMORY_TOKEN_BUDGET,
         },
     )
     record_turn_tokens(sync_t1)
     effective_turns += 1
 
-    # Turn 2: QA agent consumes ref_01 (500 rows verified row-by-row), writes ref_02 (180 violations)
+    # Turn 2: quality_inspector consumes ref_01 ("基于上述对象", 500 rows verified row-by-row), writes ref_02 (180 rows)
     qa_in = call_tool(
         server,
         next_id(),
@@ -249,27 +251,28 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "session_id": sid,
             "mode": "dataset",
             "ref_id": "ref_01",
-            "consumer_agent": "qa_agent",
+            "consumer_agent": "quality_inspector",
             "turn": 2,
         },
     )
     assert qa_in["ok"] and qa_in["integrity_verified"]
-    m_id, m_tag = _count_matching_rows(qa_in["rows"], w51)
+    m_id, m_tag = _count_matching_rows(qa_in["rows"], t1_rows)
     id_matched_total += m_id
-    id_expected_total += len(w51)
+    id_expected_total += len(t1_rows)
     tag_matched_total += m_tag
-    tag_expected_total += len(w51)
+    tag_expected_total += len(t1_rows)
     handoff_received_total += m_id
-    handoff_expected_total += len(w51)
+    handoff_expected_total += len(t1_rows)
 
     store_t2 = call_tool(
         server,
         next_id(),
         "store_dataset",
-        {"session_id": sid, "source": "qa_agent", "rows": qa_w51, "turn": 2},
+        {"session_id": sid, "source": "quality_inspector", "rows": qa_t1, "turn": 2},
     )
     assert store_t2["ok"] and store_t2["ref"]["ref_id"] == "ref_02"
     ref_hashes["ref_02"] = store_t2["ref"]["id_hash"]
+    ref_record_hashes["ref_02"] = store_t2["ref"]["record_hash"]
 
     sync_t2 = call_tool(
         server,
@@ -280,15 +283,15 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "turn": 2,
             "conclusion_text": conclusions["turn_2"],
             "refs": ["ref_01", "ref_02"],
-            "tags": ["质检违规", "服务态度", "物流延迟", "退款纠纷"],
-            "trace_step": {"step": "turn-2 qa_agent ref_01 -> ref_02 (180 violations, ok)"},
+            "tags": ["质检异常", "服务问题", "流程问题", "规则问题"],
+            "trace_step": {"step": "turn-2 quality_inspector ref_01 -> ref_02 (180 rows, ok)"},
             "token_budget": MEMORY_TOKEN_BUDGET,
         },
     )
     record_turn_tokens(sync_t2)
     effective_turns += 1
 
-    # Turn 3: Narrow requirement to tag=服务态度; ref_01 & ref_02 become narrowed; derive ref_03 (exact)
+    # Turn 3: Narrow requirement to tag=服务问题 ("其中涉及服务问题的记录"); ref_01 & ref_02 become narrowed; derive ref_03
     sync_t3_req = call_tool(
         server,
         next_id(),
@@ -296,7 +299,7 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
         {
             "session_id": sid,
             "turn": 3,
-            "requirement_patch": {"filters": {"tag": "服务态度"}},
+            "requirement_patch": {"filters": {"tag": "服务问题"}},
             "token_budget": MEMORY_TOKEN_BUDGET,
         },
     )
@@ -316,16 +319,17 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "mode": "dataset",
             "ref_id": "ref_01",
             "intersect_ref_id": "ref_02",
-            "filter_tag": "服务态度",
-            "group_by": "store_id",
+            "filter_tag": "服务问题",
+            "group_by": "cluster_id",
             "save_as_ref": True,
-            "consumer_agent": "perception_agent",
+            "consumer_agent": "perception_analyzer",
             "turn": 3,
         },
     )
     assert perc_in["ok"] and perc_in["derived_ref"]["ref_id"] == "ref_03"
-    assert len(perc_in["grouped"]) == 5
+    assert len(perc_in["grouped"]) == 3
     ref_hashes["ref_03"] = perc_in["derived_ref"]["id_hash"]
+    ref_record_hashes["ref_03"] = perc_in["derived_ref"]["record_hash"]
     m_id, m_tag = _count_matching_rows(perc_in["rows"], expected_ref03)
     id_matched_total += m_id
     id_expected_total += len(expected_ref03)
@@ -343,15 +347,15 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "turn": 3,
             "conclusion_text": conclusions["turn_3"],
             "refs": ["ref_03"],
-            "tags": ["服务态度", "质检违规"],
-            "trace_step": {"step": "turn-3 perception_agent ref_01∩ref_02 -> ref_03 (70 rows, 5 stores)"},
+            "tags": ["服务问题", "质检异常"],
+            "trace_step": {"step": "turn-3 perception_analyzer ref_01∩ref_02 -> ref_03 (75 rows, 3 clusters)"},
             "token_budget": MEMORY_TOKEN_BUDGET,
         },
     )
     record_turn_tokens(sync_t3)
     effective_turns += 1
 
-    # Turn 4: Narrow further to store_id=STORE-SH-01; auto-enforces store_id without passing filter_store_id
+    # Turn 4: Narrow further to cluster_id=CLUSTER_02 ("刚才的第二类问题 CLUSTER_02"); auto-enforces without filter_cluster_id
     sync_t4 = call_tool(
         server,
         next_id(),
@@ -359,18 +363,17 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
         {
             "session_id": sid,
             "turn": 4,
-            "requirement_patch": {"filters": {"store_id": "STORE-SH-01"}},
+            "requirement_patch": {"filters": {"cluster_id": "CLUSTER_02"}},
             "conclusion_text": conclusions["turn_4"],
             "refs": ["ref_03"],
-            "tags": ["服务态度", "晚高峰"],
-            "trace_step": {"step": "turn-4 perception_agent narrowed store_id=STORE-SH-01"},
+            "tags": ["服务问题", "CLUSTER_02"],
+            "trace_step": {"step": "turn-4 perception_analyzer narrowed cluster_id=CLUSTER_02"},
             "token_budget": MEMORY_TOKEN_BUDGET,
         },
     )
     assert sync_t4["session_memory"]["data_refs"]["ref_03"]["reuse_state"] == "narrowed"
     assert sync_t4["session_memory"]["data_refs"]["ref_03"]["stale"] is False
 
-    # Call retrieve_memory WITHOUT explicit filter_store_id to verify narrowed auto-filtering
     narrow_drill = call_tool(
         server,
         next_id(),
@@ -379,18 +382,18 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "session_id": sid,
             "mode": "dataset",
             "ref_id": "ref_03",
-            "consumer_agent": "perception_agent",
+            "consumer_agent": "perception_analyzer",
             "turn": 4,
         },
     )
-    m_id, m_tag = _count_matching_rows(narrow_drill["rows"], expected_t4_sh01)
+    m_id, m_tag = _count_matching_rows(narrow_drill["rows"], expected_t4_cluster02)
     followup_total += 1
-    if narrow_drill["ok"] and m_id == len(expected_t4_sh01) and narrow_drill["count"] == len(expected_t4_sh01):
+    if narrow_drill["ok"] and m_id == len(expected_t4_cluster02) and narrow_drill["count"] == len(expected_t4_cluster02):
         followup_passed += 1
     record_turn_tokens(sync_t4)
     effective_turns += 1
 
-    # Turn 5: Write remediation plan -> triggers compression while keeping hard facts intact
+    # Turn 5: Write action recommendations -> triggers compression while keeping hard facts intact
     sync_t5 = call_tool(
         server,
         next_id(),
@@ -400,8 +403,8 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "turn": 5,
             "conclusion_text": conclusions["turn_5"],
             "refs": ["ref_01", "ref_02", "ref_03"],
-            "tags": ["服务态度", "整改方案"],
-            "trace_step": {"step": "turn-5 orchestrator_agent generated action plan"},
+            "tags": ["服务问题", "处理建议"],
+            "trace_step": {"step": "turn-5 orchestrator generated recommendations"},
             "token_budget": MEMORY_TOKEN_BUDGET,
         },
     )
@@ -411,7 +414,7 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
     assert sync_t5["session_memory"]["conclusions"][0]["raw_key"] == "raw_turn_1_1"
     effective_turns += 1
 
-    # Turn 6: Switch to 2026-W52 and clear tag/store_id -> ref_01..03 incompatible/stale; recompute ref_04
+    # Turn 6: Switch time_range T1 -> T2 and clear tag/cluster_id -> ref_01..03 incompatible/stale; recompute ref_04
     sync_t6_req = call_tool(
         server,
         next_id(),
@@ -420,8 +423,8 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "session_id": sid,
             "turn": 6,
             "requirement_patch": {
-                "time_range": "2026-W52",
-                "filters": {"tag": None, "store_id": None},
+                "time_range": "T2",
+                "filters": {"tag": None, "cluster_id": None},
             },
             "token_budget": MEMORY_TOKEN_BUDGET,
         },
@@ -438,7 +441,7 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "session_id": sid,
             "mode": "dataset",
             "ref_id": "ref_01",
-            "consumer_agent": "orchestrator_agent",
+            "consumer_agent": "orchestrator",
             "turn": 6,
         },
     )
@@ -450,11 +453,12 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
         server,
         next_id(),
         "store_dataset",
-        {"session_id": sid, "source": "data_explorer_agent", "rows": w52, "turn": 6},
+        {"session_id": sid, "source": "data_explorer", "rows": t2_rows, "turn": 6},
     )
     assert store_t6["ok"] and store_t6["ref"]["ref_id"] == "ref_04"
     assert store_t6["ref"]["reuse_state"] == "exact" and store_t6["ref"]["stale"] is False
     ref_hashes["ref_04"] = store_t6["ref"]["id_hash"]
+    ref_record_hashes["ref_04"] = store_t6["ref"]["record_hash"]
 
     sync_t6 = call_tool(
         server,
@@ -465,15 +469,15 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "turn": 6,
             "conclusion_text": conclusions["turn_6"],
             "refs": ["ref_04"],
-            "tags": ["物流延迟", "服务态度", "退款纠纷"],
-            "trace_step": {"step": "turn-6 data_explorer_agent recomputed W52 -> ref_04 (320 rows)"},
+            "tags": ["流程问题", "服务问题", "规则问题"],
+            "trace_step": {"step": "turn-6 data_explorer recomputed T2 -> ref_04 (320 rows)"},
             "token_budget": MEMORY_TOKEN_BUDGET,
         },
     )
     record_turn_tokens(sync_t6)
     effective_turns += 1
 
-    # Turn 7: Follow-up resolution ("刚才重算后的第二类问题") + lossless recall of raw_turn_1_1
+    # Turn 7: Follow-up resolution (2nd ranked tag "服务问题" in T2) + lossless recall of raw_turn_1_1
     active_refs = [
         hdr for hdr in sync_t6["session_memory"]["data_refs"].values() if not hdr["stale"]
     ]
@@ -491,8 +495,8 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "mode": "dataset",
             "ref_id": "ref_04",
             "filter_tag": second_tag_name,
-            "group_by": "store_id",
-            "consumer_agent": "orchestrator_agent",
+            "group_by": "cluster_id",
+            "consumer_agent": "orchestrator",
             "turn": 7,
         },
     )
@@ -504,7 +508,7 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
     handoff_received_total += m_id
     handoff_expected_total += len(expected_t7_service)
     followup_total += 1
-    if second_cat_tag == "CAT_SERVICE:服务态度" and m_id == len(expected_t7_service):
+    if second_cat_tag == "CAT_SERVICE:服务问题" and m_id == len(expected_t7_service):
         followup_passed += 1
 
     raw_recall = call_tool(
@@ -515,7 +519,7 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "session_id": sid,
             "mode": "conclusion",
             "raw_key": "raw_turn_1_1",
-            "consumer_agent": "orchestrator_agent",
+            "consumer_agent": "orchestrator",
             "turn": 7,
         },
     )
@@ -532,20 +536,20 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "turn": 7,
             "conclusion_text": conclusions["turn_7"],
             "refs": ["ref_04"],
-            "tags": ["服务态度"],
-            "trace_step": {"step": "turn-7 orchestrator_agent resolved 2nd category + raw_turn_1_1"},
+            "tags": ["服务问题"],
+            "trace_step": {"step": "turn-7 orchestrator resolved 2nd category + raw_turn_1_1"},
             "token_budget": MEMORY_TOKEN_BUDGET,
         },
     )
     record_turn_tokens(sync_t7)
     effective_turns += 1
 
-    # Turn 8: Fault injection (A: dirty row; B: backing row tamper)
+    # Turn 8: Fault injection (A: dirty row missing group_id/tags; B: backing row tamper)
     bad_store = call_tool(
         server,
         next_id(),
         "store_dataset",
-        {"session_id": sid, "source": "data_explorer_agent", "rows": fixture["invalid_rows"], "turn": 8},
+        {"session_id": sid, "source": "data_explorer", "rows": fixture["invalid_rows"], "turn": 8},
     )
     assert bad_store["ok"] is False and bad_store["blocked"] is True
     assert bad_store["error_code"] == "INTEGRITY_INVALID_ROW"
@@ -559,7 +563,7 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
             "session_id": sid,
             "mode": "dataset",
             "ref_id": "ref_04",
-            "consumer_agent": "perception_agent",
+            "consumer_agent": "perception_analyzer",
             "turn": 8,
         },
     )
@@ -574,7 +578,6 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
         {"session_id": sid, "mode": "metrics", "turn": 8},
     )["metrics"]
 
-    # Dynamically computed 6 acceptance metrics (no hardcoded literals)
     overflow_failure_rate = round(overflow_turns / 8.0, 4)
     id_retention_rate = round(id_matched_total / id_expected_total, 4)
     tag_integrity_rate = round(tag_matched_total / tag_expected_total, 4)
@@ -610,6 +613,7 @@ def run_mcp_8turns(fixture: Dict[str, Any]) -> Dict[str, Any]:
         "effective_turns": effective_turns,
         "followup_reference_accuracy": followup_reference_accuracy,
         "ref_hashes": ref_hashes,
+        "ref_record_hashes": ref_record_hashes,
     }
 
 
@@ -646,8 +650,9 @@ def main() -> None:
     print(f"  cross_agent_transfer_count : {mcp['cross_agent_transfer_count']}")
     print(f"  integrity_block_count      : {mcp['integrity_block_count']}")
     print(f"  stale_block_count          : {mcp['stale_block_count']}")
-    for rid, h in sorted(mcp["ref_hashes"].items()):
-        print(f"  {rid}.id_hash             : {h}")
+    for rid in sorted(mcp["ref_hashes"].keys()):
+        print(f"  {rid}.id_hash             : {mcp['ref_hashes'][rid]}")
+        print(f"  {rid}.record_hash         : {mcp['ref_record_hashes'][rid]}")
     print("\nALL 6 ACCEPTANCE ASSERTIONS PASSED.")
 
 

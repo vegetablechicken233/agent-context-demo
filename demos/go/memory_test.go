@@ -16,36 +16,36 @@ func TestIDHashMatchesFixture(t *testing.T) {
 		t.Fatalf("read fixture: %v", err)
 	}
 	var parsed struct {
-		DatasetW51 []DatasetRow `json:"dataset_w51"`
+		DatasetT1 []DatasetRow `json:"dataset_t1"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	ids := make([]string, len(parsed.DatasetW51))
-	for i, r := range parsed.DatasetW51 {
+	ids := make([]string, len(parsed.DatasetT1))
+	for i, r := range parsed.DatasetT1 {
 		ids[i] = r.GroupID
 	}
-	if got := ComputeIDHash(ids); got != "c6648871c90c081b" {
-		t.Fatalf("id_hash mismatch: got %s want c6648871c90c081b", got)
+	if got := ComputeIDHash(ids); got != "31805062ef66cfde" {
+		t.Fatalf("id_hash mismatch: got %s want 31805062ef66cfde", got)
 	}
 }
 
 func TestReuseStateTristateAndEdgeCases(t *testing.T) {
-	snap := map[string]any{"time_range": "2026-W51", "region": "east", "exclude_test": true}
-	if st, stale := ComputeReuseState(snap, "2026-W51", map[string]any{"region": "east", "exclude_test": true}, nil); st != "exact" || stale {
+	snap := map[string]any{"time_range": "T1", "scope": "all", "exclude_test": true}
+	if st, stale := ComputeReuseState(snap, "T1", map[string]any{"scope": "all", "exclude_test": true}, nil); st != "exact" || stale {
 		t.Fatalf("expected exact/false, got %s/%v", st, stale)
 	}
-	if st, stale := ComputeReuseState(snap, "2026-W51", map[string]any{"region": "east", "exclude_test": true, "store_id": "STORE-SH-01"}, nil); st != "narrowed" || stale {
+	if st, stale := ComputeReuseState(snap, "T1", map[string]any{"scope": "all", "exclude_test": true, "cluster_id": "CLUSTER_02"}, nil); st != "narrowed" || stale {
 		t.Fatalf("expected narrowed/false, got %s/%v", st, stale)
 	}
-	if st, stale := ComputeReuseState(snap, "2026-W51", map[string]any{"region": "east", "exclude_test": 1}, nil); st != "incompatible" || !stale {
+	if st, stale := ComputeReuseState(snap, "T1", map[string]any{"scope": "all", "exclude_test": 1}, nil); st != "incompatible" || !stale {
 		t.Fatalf("expected bool vs int incompatible, got %s/%v", st, stale)
 	}
-	if st, stale := ComputeReuseState(snap, "2026-W51", map[string]any{"region": "east", "exclude_test": true, "store_id": []string{"S1"}}, nil); st != "incompatible" || !stale {
+	if st, stale := ComputeReuseState(snap, "T1", map[string]any{"scope": "all", "exclude_test": true, "cluster_id": []string{"CLUSTER_02"}}, nil); st != "incompatible" || !stale {
 		t.Fatalf("expected slice narrow value incompatible, got %s/%v", st, stale)
 	}
-	if st, stale := ComputeReuseState(snap, "2026-W51", map[string]any{"region": "east", "exclude_test": true, "store_id": "S1"}, map[string]bool{"category_code": true, "tag": true}); st != "incompatible" || !stale {
-		t.Fatalf("expected missing store_id dim incompatible, got %s/%v", st, stale)
+	if st, stale := ComputeReuseState(snap, "T1", map[string]any{"scope": "all", "exclude_test": true, "cluster_id": "CLUSTER_02"}, map[string]bool{"category_code": true, "tag": true}); st != "incompatible" || !stale {
+		t.Fatalf("expected missing cluster_id dim incompatible, got %s/%v", st, stale)
 	}
 }
 
@@ -54,22 +54,22 @@ func TestDerivedRefPreservesSnapshotAndBlocksStaleLaundering(t *testing.T) {
 	sid := "sess_derived"
 	store.SyncMemory(SyncMemoryParams{
 		SessionID: sid, Turn: 1,
-		RequirementPatch: map[string]any{"goal": "t", "time_range": "2026-W51", "filters": map[string]any{"region": "east"}},
+		RequirementPatch: map[string]any{"goal": "t", "time_range": "T1", "filters": map[string]any{"scope": "all"}},
 	})
-	store.StoreDataset(sid, "data_explorer_agent", []DatasetRow{
-		{GroupID: "G1", CategoryCode: "CAT_SERVICE", Tags: []string{"服务态度"}, StoreID: "S1"},
-		{GroupID: "G2", CategoryCode: "CAT_LOGISTICS", Tags: []string{"物流延迟"}, StoreID: "S2"},
+	store.StoreDataset(sid, "data_explorer", []DatasetRow{
+		{GroupID: "G1", CategoryCode: "CAT_SERVICE", Tags: []string{"服务问题"}, ClusterID: "CLUSTER_01"},
+		{GroupID: "G2", CategoryCode: "CAT_PROCESS", Tags: []string{"流程问题"}, ClusterID: "CLUSTER_02"},
 	}, nil, 1)
 
 	derived := store.RetrieveMemory(RetrieveMemoryParams{
-		SessionID: sid, Mode: "dataset", RefID: "ref_01", FilterTag: "服务态度", SaveAsRef: true, Turn: 2,
+		SessionID: sid, Mode: "dataset", RefID: "ref_01", FilterTag: "服务问题", SaveAsRef: true, Turn: 2,
 	})
 	dRef := derived["derived_ref"].(map[string]any)
-	if dRef["filters_snapshot"].(map[string]any)["tag"] != "服务态度" {
+	if dRef["filters_snapshot"].(map[string]any)["tag"] != "服务问题" {
 		t.Fatalf("derived ref missing tag snapshot: %v", dRef)
 	}
 	s2 := store.SyncMemory(SyncMemoryParams{
-		SessionID: sid, Turn: 2, RequirementPatch: map[string]any{"filters": map[string]any{"tag": "物流延迟"}},
+		SessionID: sid, Turn: 2, RequirementPatch: map[string]any{"filters": map[string]any{"tag": "流程问题"}},
 	})
 	hdr2 := s2["session_memory"].(map[string]any)["data_refs"].(map[string]any)["ref_02"].(map[string]any)
 	if hdr2["reuse_state"] != "incompatible" || !hdr2["stale"].(bool) {
@@ -77,46 +77,46 @@ func TestDerivedRefPreservesSnapshotAndBlocksStaleLaundering(t *testing.T) {
 	}
 
 	store.SyncMemory(SyncMemoryParams{
-		SessionID: sid, Turn: 3, RequirementPatch: map[string]any{"time_range": "2026-W52", "filters": map[string]any{"tag": nil}},
+		SessionID: sid, Turn: 3, RequirementPatch: map[string]any{"time_range": "T2", "filters": map[string]any{"tag": nil}},
 	})
 	staleDerived := store.RetrieveMemory(RetrieveMemoryParams{
 		SessionID: sid, Mode: "dataset", RefID: "ref_01", AllowStale: true, SaveAsRef: true, Turn: 3,
 	})
 	dRef3 := staleDerived["derived_ref"].(map[string]any)
-	if dRef3["filters_snapshot"].(map[string]any)["time_range"] != "2026-W51" || dRef3["reuse_state"] != "incompatible" || !dRef3["stale"].(bool) {
-		t.Fatalf("stale derived ref must remain incompatible/W51, got %v", dRef3)
+	if dRef3["filters_snapshot"].(map[string]any)["time_range"] != "T1" || dRef3["reuse_state"] != "incompatible" || !dRef3["stale"].(bool) {
+		t.Fatalf("stale derived ref must remain incompatible/T1, got %v", dRef3)
 	}
 }
 
-func TestNarrowedAutoFilterAndEmptyStoreIDGuard(t *testing.T) {
+func TestNarrowedAutoFilterAndEmptyClusterIDGuard(t *testing.T) {
 	store := NewMemoryStore(nil, 6)
 	sid := "sess_narrow"
 	store.SyncMemory(SyncMemoryParams{
-		SessionID: sid, Turn: 1, RequirementPatch: map[string]any{"time_range": "2026-W51", "filters": map[string]any{"region": "east"}},
+		SessionID: sid, Turn: 1, RequirementPatch: map[string]any{"time_range": "T1", "filters": map[string]any{"scope": "all"}},
 	})
-	store.StoreDataset(sid, "exp", []DatasetRow{
-		{GroupID: "G1", CategoryCode: "CAT_SERVICE", Tags: []string{"服务态度"}, StoreID: ""},
+	store.StoreDataset(sid, "data_explorer", []DatasetRow{
+		{GroupID: "G1", CategoryCode: "CAT_SERVICE", Tags: []string{"服务问题"}, ClusterID: ""},
 	}, nil, 1)
-	store.StoreDataset(sid, "exp", []DatasetRow{
-		{GroupID: "G1", CategoryCode: "CAT_SERVICE", Tags: []string{"服务态度"}, StoreID: "S1"},
-		{GroupID: "G2", CategoryCode: "CAT_SERVICE", Tags: []string{"服务态度"}, StoreID: "S2"},
+	store.StoreDataset(sid, "data_explorer", []DatasetRow{
+		{GroupID: "G1", CategoryCode: "CAT_SERVICE", Tags: []string{"服务问题"}, ClusterID: "CLUSTER_01"},
+		{GroupID: "G2", CategoryCode: "CAT_SERVICE", Tags: []string{"服务问题"}, ClusterID: "CLUSTER_02"},
 	}, nil, 1)
 
 	s2 := store.SyncMemory(SyncMemoryParams{
-		SessionID: sid, Turn: 2, RequirementPatch: map[string]any{"filters": map[string]any{"store_id": "S1"}},
+		SessionID: sid, Turn: 2, RequirementPatch: map[string]any{"filters": map[string]any{"cluster_id": "CLUSTER_01"}},
 	})
 	refs := s2["session_memory"].(map[string]any)["data_refs"].(map[string]any)
 	if refs["ref_01"].(map[string]any)["reuse_state"] != "incompatible" {
-		t.Fatalf("empty store_id ref must be incompatible")
+		t.Fatalf("empty cluster_id ref must be incompatible")
 	}
 	if refs["ref_02"].(map[string]any)["reuse_state"] != "narrowed" {
-		t.Fatalf("populated store_id ref must be narrowed")
+		t.Fatalf("populated cluster_id ref must be narrowed")
 	}
 	autoRead := store.RetrieveMemory(RetrieveMemoryParams{SessionID: sid, Mode: "dataset", RefID: "ref_02", Turn: 2})
 	if !autoRead["ok"].(bool) || autoRead["count"].(int) != 1 {
 		t.Fatalf("expected auto-filtered count=1, got %v", autoRead)
 	}
-	conflict := store.RetrieveMemory(RetrieveMemoryParams{SessionID: sid, Mode: "dataset", RefID: "ref_02", FilterStoreID: "S2", Turn: 2})
+	conflict := store.RetrieveMemory(RetrieveMemoryParams{SessionID: sid, Mode: "dataset", RefID: "ref_02", FilterClusterID: "CLUSTER_02", Turn: 2})
 	if conflict["ok"].(bool) || conflict["error_code"] != "FILTER_CONFLICT" {
 		t.Fatalf("expected FILTER_CONFLICT, got %v", conflict)
 	}
@@ -125,8 +125,8 @@ func TestNarrowedAutoFilterAndEmptyStoreIDGuard(t *testing.T) {
 func TestSameTurnConclusionsAnd20TurnArchiving(t *testing.T) {
 	store := NewMemoryStore(nil, 6)
 	sid := "sess_long"
-	a := "第一条同轮结论：物流延迟 230 条。" + strings.Repeat("详情。", 40)
-	b := "第二条同轮结论：服务态度 120 条。" + strings.Repeat("根因。", 40)
+	a := "第一条同轮结论：流程问题 200 条。" + strings.Repeat("详情。", 40)
+	b := "第二条同轮结论：服务问题 140 条。" + strings.Repeat("原因。", 40)
 	store.SyncMemory(SyncMemoryParams{SessionID: sid, Turn: 1, ConclusionText: a, Refs: []string{"ref_01"}, Tags: []string{"TAG_01"}, TokenBudget: 200})
 	store.SyncMemory(SyncMemoryParams{SessionID: sid, Turn: 1, ConclusionText: b, Refs: []string{"ref_01"}, Tags: []string{"TAG_01B"}, TokenBudget: 200})
 	r1 := store.RetrieveMemory(RetrieveMemoryParams{SessionID: sid, Mode: "conclusion", RawKey: "raw_turn_1_1"})
@@ -137,7 +137,7 @@ func TestSameTurnConclusionsAnd20TurnArchiving(t *testing.T) {
 
 	sid2 := "sess_20"
 	for turn := 1; turn <= 20; turn++ {
-		txt := fmt.Sprintf("第 %d 轮结论：核心指标波动 %d，关键词 KEYWORD_T%02d。", turn, turn*10, turn) + strings.Repeat("详细归因分析正文内容。", 20)
+		txt := fmt.Sprintf("第 %d 轮结论：核心指标波动 %d，关键词 KEYWORD_T%02d。", turn, turn*10, turn) + strings.Repeat("详细原因分析正文内容。", 20)
 		res := store.SyncMemory(SyncMemoryParams{
 			SessionID: sid2, Turn: turn, ConclusionText: txt, Refs: []string{"ref_01"}, Tags: []string{fmt.Sprintf("TAG_%02d", turn)}, TokenBudget: 1200,
 		})
@@ -166,11 +166,11 @@ func TestMaxActiveRefsArchivingPreservesRetrieval(t *testing.T) {
 	sid := "sess_cap"
 	store.SyncMemory(SyncMemoryParams{
 		SessionID: sid, Turn: 1,
-		RequirementPatch: map[string]any{"goal": "cap test", "time_range": "2026-W51", "filters": map[string]any{"region": "east"}},
+		RequirementPatch: map[string]any{"goal": "cap test", "time_range": "T1", "filters": map[string]any{"scope": "all"}},
 	})
 	for i := 1; i <= 8; i++ {
-		res := store.StoreDataset(sid, "data_explorer_agent", []DatasetRow{
-			{GroupID: fmt.Sprintf("GRP-CAP-%03d", i), CategoryCode: "CAT_SERVICE", Tags: []string{"服务态度"}, StoreID: "STORE-SH-01"},
+		res := store.StoreDataset(sid, "data_explorer", []DatasetRow{
+			{GroupID: fmt.Sprintf("GRP-CAP-%03d", i), CategoryCode: "CAT_SERVICE", Tags: []string{"服务问题"}, ClusterID: "CLUSTER_02"},
 		}, nil, i)
 		if !res["ok"].(bool) {
 			t.Fatalf("store ref %d failed", i)
@@ -180,7 +180,7 @@ func TestMaxActiveRefsArchivingPreservesRetrieval(t *testing.T) {
 	if len(mem["data_refs"].(map[string]any)) != 6 || mem["archived_ref_count"].(int) != 2 {
 		t.Fatalf("expected 6 active / 2 archived, got %v", mem)
 	}
-	read := store.RetrieveMemory(RetrieveMemoryParams{SessionID: sid, Mode: "dataset", RefID: "ref_01", ConsumerAgent: "qa_agent"})
+	read := store.RetrieveMemory(RetrieveMemoryParams{SessionID: sid, Mode: "dataset", RefID: "ref_01", ConsumerAgent: "quality_inspector"})
 	if !read["ok"].(bool) || read["count"].(int) != 1 {
 		t.Fatalf("expected archived ref_01 retrievable, got %v", read)
 	}
@@ -189,23 +189,23 @@ func TestMaxActiveRefsArchivingPreservesRetrieval(t *testing.T) {
 func TestIntegrityBlockingAndGroupByValidation(t *testing.T) {
 	store := NewMemoryStore(nil, 6)
 	sid := "sess_err"
-	bad := store.StoreDataset(sid, "data_explorer_agent", []DatasetRow{
-		{GroupID: "", CategoryCode: "CAT_SERVICE", Tags: []string{"服务态度"}},
+	bad := store.StoreDataset(sid, "data_explorer", []DatasetRow{
+		{GroupID: "", CategoryCode: "CAT_SERVICE", Tags: []string{"服务问题"}},
 	}, nil, 1)
 	if bad["ok"].(bool) || !bad["blocked"].(bool) || bad["error_code"] != "INTEGRITY_INVALID_ROW" {
 		t.Fatalf("expected invalid row block, got %v", bad)
 	}
-	store.StoreDataset(sid, "data_explorer_agent", []DatasetRow{
-		{GroupID: "GRP-1", CategoryCode: "CAT_SERVICE", Tags: []string{"服务态度"}, StoreID: "S1"},
-		{GroupID: "GRP-2", CategoryCode: "CAT_SERVICE", Tags: []string{"服务态度"}, StoreID: "S1"},
+	store.StoreDataset(sid, "data_explorer", []DatasetRow{
+		{GroupID: "GRP-1", CategoryCode: "CAT_SERVICE", Tags: []string{"服务问题"}, ClusterID: "CLUSTER_01"},
+		{GroupID: "GRP-2", CategoryCode: "CAT_SERVICE", Tags: []string{"服务问题"}, ClusterID: "CLUSTER_01"},
 	}, nil, 1)
 	store.CorruptRowTagForTest(sid, "ref_01")
 	tampered := store.RetrieveMemory(RetrieveMemoryParams{SessionID: sid, Mode: "dataset", RefID: "ref_01"})
 	if tampered["ok"].(bool) || !tampered["blocked"].(bool) || tampered["error_code"] != "INTEGRITY_CHECKSUM_MISMATCH" {
 		t.Fatalf("expected tag tamper checksum block, got %v", tampered)
 	}
-	store.StoreDataset(sid, "data_explorer_agent", []DatasetRow{
-		{GroupID: "GRP-3", CategoryCode: "CAT_SERVICE", Tags: []string{"服务态度"}, StoreID: "S1"},
+	store.StoreDataset(sid, "data_explorer", []DatasetRow{
+		{GroupID: "GRP-3", CategoryCode: "CAT_SERVICE", Tags: []string{"服务问题"}, ClusterID: "CLUSTER_01"},
 	}, nil, 1)
 	badGB := store.RetrieveMemory(RetrieveMemoryParams{SessionID: sid, Mode: "dataset", RefID: "ref_02", GroupBy: "unknown_col"})
 	if badGB["ok"].(bool) || badGB["error_code"] != "INVALID_GROUP_BY" {
@@ -223,7 +223,7 @@ func TestStdioJSONRPCProtocolCompliance(t *testing.T) {
 		`{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}}`,
 		`[]`,
 		`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"sync_memory","arguments":{"session_id":"s1","turn":"turn_one"}}}`,
-		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"store_dataset","arguments":{"session_id":"","source":"exp","rows":[]}}}`,
+		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"store_dataset","arguments":{"session_id":"","source":"data_explorer","rows":[]}}}`,
 	}, "\n") + "\n"
 	var out bytes.Buffer
 	if err := srv.ServeStdio(strings.NewReader(in), &out); err != nil {

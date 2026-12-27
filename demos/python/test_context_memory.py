@@ -22,43 +22,43 @@ from context_memory_mcp import (
 class ContextMemoryTest(unittest.TestCase):
     def test_id_hash_matches_fixture(self) -> None:
         fixture = load_fixture()
-        h = compute_id_hash([r["group_id"] for r in fixture["dataset_w51"]])
-        self.assertEqual(h, "c6648871c90c081b")
+        h = compute_id_hash([r["group_id"] for r in fixture["dataset_t1"]])
+        self.assertEqual(h, "31805062ef66cfde")
 
     def test_reuse_state_tristate_and_edge_cases(self) -> None:
-        snap = {"time_range": "2026-W51", "region": "east", "exclude_test": True}
+        snap = {"time_range": "T1", "scope": "all", "exclude_test": True}
         self.assertEqual(
-            compute_reuse_state(snap, "2026-W51", {"region": "east", "exclude_test": True}),
+            compute_reuse_state(snap, "T1", {"scope": "all", "exclude_test": True}),
             ("exact", False),
         )
         self.assertEqual(
             compute_reuse_state(
                 snap,
-                "2026-W51",
-                {"region": "east", "exclude_test": True, "store_id": "STORE-SH-01"},
+                "T1",
+                {"scope": "all", "exclude_test": True, "cluster_id": "CLUSTER_02"},
             ),
             ("narrowed", False),
         )
         # Bool vs int must not match in Python (True != 1)
         self.assertEqual(
-            compute_reuse_state(snap, "2026-W51", {"region": "east", "exclude_test": 1}),
+            compute_reuse_state(snap, "T1", {"scope": "all", "exclude_test": 1}),
             ("incompatible", True),
         )
         # List value for narrowed dimension is incompatible
         self.assertEqual(
             compute_reuse_state(
                 snap,
-                "2026-W51",
-                {"region": "east", "exclude_test": True, "store_id": ["STORE-SH-01"]},
+                "T1",
+                {"scope": "all", "exclude_test": True, "cluster_id": ["CLUSTER_02"]},
             ),
             ("incompatible", True),
         )
-        # Missing store_id column in available_dimensions prevents narrowing on store_id
+        # Missing cluster_id column in available_dimensions prevents narrowing on cluster_id
         self.assertEqual(
             compute_reuse_state(
                 snap,
-                "2026-W51",
-                {"region": "east", "exclude_test": True, "store_id": "STORE-SH-01"},
+                "T1",
+                {"scope": "all", "exclude_test": True, "cluster_id": "CLUSTER_02"},
                 available_dimensions={"category_code", "tag"},
             ),
             ("incompatible", True),
@@ -70,85 +70,87 @@ class ContextMemoryTest(unittest.TestCase):
         store.sync_memory(
             session_id=sid,
             turn=1,
-            requirement_patch={"goal": "t", "time_range": "2026-W51", "filters": {"region": "east"}},
+            requirement_patch={"goal": "t", "time_range": "T1", "filters": {"scope": "all"}},
         )
         store.store_dataset(
             session_id=sid,
-            source="data_explorer_agent",
+            source="data_explorer",
             rows=[
-                {"group_id": "G1", "category_code": "CAT_SERVICE", "tags": ["服务态度"], "store_id": "S1", "metrics": {}},
-                {"group_id": "G2", "category_code": "CAT_LOGISTICS", "tags": ["物流延迟"], "store_id": "S2", "metrics": {}},
+                {"group_id": "G1", "category_code": "CAT_SERVICE", "tags": ["服务问题"], "cluster_id": "CLUSTER_01", "metrics": {}},
+                {"group_id": "G2", "category_code": "CAT_PROCESS", "tags": ["流程问题"], "cluster_id": "CLUSTER_02", "metrics": {}},
             ],
             turn=1,
         )
-        # Counterexample 1: derive with filter_tag=服务态度, then switch session filter to tag=物流延迟
+        # Counterexample 1: derive with filter_tag=服务问题, then switch session filter to tag=流程问题
         derived = store.retrieve_memory(
-            session_id=sid, mode="dataset", ref_id="ref_01", filter_tag="服务态度", save_as_ref=True, turn=2
+            session_id=sid, mode="dataset", ref_id="ref_01", filter_tag="服务问题", save_as_ref=True, turn=2
         )
         self.assertTrue(derived["ok"])
-        self.assertEqual(derived["derived_ref"]["filters_snapshot"]["tag"], "服务态度")
+        self.assertEqual(derived["derived_ref"]["filters_snapshot"]["tag"], "服务问题")
         sync_conflict = store.sync_memory(
-            session_id=sid, turn=2, requirement_patch={"filters": {"tag": "物流延迟"}}
+            session_id=sid, turn=2, requirement_patch={"filters": {"tag": "流程问题"}}
         )
         hdr2 = sync_conflict["session_memory"]["data_refs"]["ref_02"]
         self.assertEqual(hdr2["reuse_state"], "incompatible")
         self.assertTrue(hdr2["stale"])
 
-        # Counterexample 2: switch time_range to W52, derive from stale ref_01 with allow_stale=True
+        # Counterexample 2: switch time_range to T2, derive from stale ref_01 with allow_stale=True
         store.sync_memory(
-            session_id=sid, turn=3, requirement_patch={"time_range": "2026-W52", "filters": {"tag": None}}
+            session_id=sid, turn=3, requirement_patch={"time_range": "T2", "filters": {"tag": None}}
         )
         stale_derived = store.retrieve_memory(
             session_id=sid, mode="dataset", ref_id="ref_01", allow_stale=True, save_as_ref=True, turn=3
         )
         self.assertTrue(stale_derived["ok"])
-        self.assertEqual(stale_derived["derived_ref"]["filters_snapshot"]["time_range"], "2026-W51")
+        self.assertEqual(stale_derived["derived_ref"]["filters_snapshot"]["time_range"], "T1")
         self.assertEqual(stale_derived["derived_ref"]["reuse_state"], "incompatible")
         self.assertTrue(stale_derived["derived_ref"]["stale"])
 
-    def test_narrowed_auto_filter_and_empty_store_id_guard(self) -> None:
+    def test_narrowed_auto_filter_and_empty_cluster_id_guard(self) -> None:
         store = MemoryStore()
         sid = "sess_narrow"
         store.sync_memory(
-            session_id=sid, turn=1, requirement_patch={"time_range": "2026-W51", "filters": {"region": "east"}}
+            session_id=sid, turn=1, requirement_patch={"time_range": "T1", "filters": {"scope": "all"}}
         )
-        # Dataset with empty store_id cannot be narrowed on store_id
+        # Dataset with empty cluster_id cannot be narrowed on cluster_id
         store.store_dataset(
             session_id=sid,
-            source="exp",
-            rows=[{"group_id": "G1", "category_code": "CAT_SERVICE", "tags": ["服务态度"], "store_id": "", "metrics": {}}],
+            source="data_explorer",
+            rows=[{"group_id": "G1", "category_code": "CAT_SERVICE", "tags": ["服务问题"], "cluster_id": "", "metrics": {}}],
             turn=1,
         )
-        # Dataset with valid store_id CAN be narrowed and auto-filtered
+        # Dataset with valid cluster_id CAN be narrowed and auto-filtered
         store.store_dataset(
             session_id=sid,
-            source="exp",
+            source="data_explorer",
             rows=[
-                {"group_id": "G1", "category_code": "CAT_SERVICE", "tags": ["服务态度"], "store_id": "S1", "metrics": {}},
-                {"group_id": "G2", "category_code": "CAT_SERVICE", "tags": ["服务态度"], "store_id": "S2", "metrics": {}},
+                {"group_id": "G1", "category_code": "CAT_SERVICE", "tags": ["服务问题"], "cluster_id": "CLUSTER_01", "metrics": {}},
+                {"group_id": "G2", "category_code": "CAT_SERVICE", "tags": ["服务问题"], "cluster_id": "CLUSTER_02", "metrics": {}},
             ],
             turn=1,
         )
-        s2 = store.sync_memory(session_id=sid, turn=2, requirement_patch={"filters": {"store_id": "S1"}})
+        s2 = store.sync_memory(session_id=sid, turn=2, requirement_patch={"filters": {"cluster_id": "CLUSTER_01"}})
         self.assertEqual(s2["session_memory"]["data_refs"]["ref_01"]["reuse_state"], "incompatible")
         self.assertEqual(s2["session_memory"]["data_refs"]["ref_02"]["reuse_state"], "narrowed")
-        # Reading ref_02 without explicit filter_store_id must auto-filter to S1
+        # Reading ref_02 without explicit filter_cluster_id must auto-filter to CLUSTER_01
         auto_read = store.retrieve_memory(session_id=sid, mode="dataset", ref_id="ref_02", turn=2)
         self.assertTrue(auto_read["ok"])
         self.assertEqual(auto_read["count"], 1)
         self.assertEqual(auto_read["rows"][0]["group_id"], "G1")
-        # Passing conflicting store_id must block
-        conflict = store.retrieve_memory(session_id=sid, mode="dataset", ref_id="ref_02", filter_store_id="S2", turn=2)
+        # Passing conflicting cluster_id must block
+        conflict = store.retrieve_memory(
+            session_id=sid, mode="dataset", ref_id="ref_02", filter_cluster_id="CLUSTER_02", turn=2
+        )
         self.assertFalse(conflict["ok"])
         self.assertEqual(conflict["error_code"], "FILTER_CONFLICT")
 
     def test_same_turn_multiple_conclusions_no_raw_key_overwrite(self) -> None:
         store = MemoryStore()
         sid = "sess_same_turn"
-        text_a = "第一条同轮结论：物流延迟 230 条。" + ("补充分析详情。" * 40)
-        text_b = "第二条同轮结论：服务态度 120 条。" + ("补充根因细节。" * 40)
-        store.sync_memory(session_id=sid, turn=1, conclusion_text=text_a, refs=["ref_01"], tags=["物流延迟"], token_budget=200)
-        res = store.sync_memory(session_id=sid, turn=1, conclusion_text=text_b, refs=["ref_01"], tags=["服务态度"], token_budget=200)
+        text_a = "第一条同轮结论：流程问题 200 条。" + ("补充分析详情。" * 40)
+        text_b = "第二条同轮结论：服务问题 140 条。" + ("补充原因细节。" * 40)
+        store.sync_memory(session_id=sid, turn=1, conclusion_text=text_a, refs=["ref_01"], tags=["流程问题"], token_budget=200)
+        res = store.sync_memory(session_id=sid, turn=1, conclusion_text=text_b, refs=["ref_01"], tags=["服务问题"], token_budget=200)
         concs = res["session_memory"]["conclusions"]
         keys = [c["raw_key"] for c in concs]
         self.assertEqual(len(set(keys)), len(keys))
@@ -161,7 +163,7 @@ class ContextMemoryTest(unittest.TestCase):
         store = MemoryStore(max_active_conclusions=8)
         sid = "sess_20turns"
         for t in range(1, 21):
-            text = f"第 {t} 轮结论：核心指标波动 {t * 10}，涉及特定关键词 KEYWORD_T{t:02d}。" + ("详细归因分析正文内容。" * 20)
+            text = f"第 {t} 轮结论：核心指标波动 {t * 10}，涉及特定关键词 KEYWORD_T{t:02d}。" + ("详细原因分析正文内容。" * 20)
             res = store.sync_memory(
                 session_id=sid, turn=t, conclusion_text=text, refs=["ref_01"], tags=[f"TAG_{t:02d}"], token_budget=1200
             )
@@ -186,19 +188,19 @@ class ContextMemoryTest(unittest.TestCase):
         store.sync_memory(
             session_id=sid,
             turn=1,
-            requirement_patch={"goal": "cap test", "time_range": "2026-W51", "filters": {"region": "east"}},
+            requirement_patch={"goal": "cap test", "time_range": "T1", "filters": {"scope": "all"}},
         )
         for i in range(1, 9):
             res = store.store_dataset(
                 session_id=sid,
-                source="data_explorer_agent",
+                source="data_explorer",
                 rows=[
                     {
                         "group_id": f"GRP-CAP-{i:03d}",
                         "category_code": "CAT_SERVICE",
-                        "tags": ["服务态度"],
-                        "store_id": "STORE-SH-01",
-                        "metrics": {"response_sec": 50, "complaint_score": 4.0, "order_amount": 100},
+                        "tags": ["服务问题"],
+                        "cluster_id": "CLUSTER_02",
+                        "metrics": {"score": 4.0, "metric_a": 50, "metric_b": 100},
                     }
                 ],
                 turn=i,
@@ -209,7 +211,7 @@ class ContextMemoryTest(unittest.TestCase):
         self.assertEqual(len(mem["data_refs"]), 6)
         self.assertEqual(mem["archived_ref_count"], 2)
         archived_read = store.retrieve_memory(
-            session_id=sid, mode="dataset", ref_id="ref_01", consumer_agent="qa_agent"
+            session_id=sid, mode="dataset", ref_id="ref_01", consumer_agent="quality_inspector"
         )
         self.assertTrue(archived_read["ok"] and archived_read["count"] == 1)
 
@@ -218,8 +220,8 @@ class ContextMemoryTest(unittest.TestCase):
         sid = "sess_err"
         bad = store.store_dataset(
             session_id=sid,
-            source="data_explorer_agent",
-            rows=[{"group_id": "", "category_code": "CAT_SERVICE", "tags": ["服务态度"]}],
+            source="data_explorer",
+            rows=[{"group_id": "", "category_code": "CAT_SERVICE", "tags": ["服务问题"]}],
         )
         self.assertFalse(bad["ok"])
         self.assertTrue(bad["blocked"])
@@ -227,10 +229,10 @@ class ContextMemoryTest(unittest.TestCase):
 
         store.store_dataset(
             session_id=sid,
-            source="data_explorer_agent",
+            source="data_explorer",
             rows=[
-                {"group_id": "GRP-1", "category_code": "CAT_SERVICE", "tags": ["服务态度"], "store_id": "S1", "metrics": {}},
-                {"group_id": "GRP-2", "category_code": "CAT_SERVICE", "tags": ["服务态度"], "store_id": "S1", "metrics": {}},
+                {"group_id": "GRP-1", "category_code": "CAT_SERVICE", "tags": ["服务问题"], "cluster_id": "CLUSTER_01", "metrics": {}},
+                {"group_id": "GRP-2", "category_code": "CAT_SERVICE", "tags": ["服务问题"], "cluster_id": "CLUSTER_01", "metrics": {}},
             ],
         )
         # Tamper tag only (count and group_id unchanged) -> must trigger record_hash mismatch
@@ -243,8 +245,8 @@ class ContextMemoryTest(unittest.TestCase):
         # Unknown group_by must return INVALID_GROUP_BY instead of falling back
         store.store_dataset(
             session_id=sid,
-            source="data_explorer_agent",
-            rows=[{"group_id": "GRP-3", "category_code": "CAT_SERVICE", "tags": ["服务态度"], "store_id": "S1", "metrics": {}}],
+            source="data_explorer",
+            rows=[{"group_id": "GRP-3", "category_code": "CAT_SERVICE", "tags": ["服务问题"], "cluster_id": "CLUSTER_01", "metrics": {}}],
         )
         bad_gb = store.retrieve_memory(session_id=sid, mode="dataset", ref_id="ref_02", group_by="unknown_col")
         self.assertFalse(bad_gb["ok"])
@@ -270,7 +272,7 @@ class ContextMemoryTest(unittest.TestCase):
             {"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
             [],  # top-level non-object -> -32600
             {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "sync_memory", "arguments": {"session_id": "s1", "turn": "turn_one"}}},  # bad type -> -32602
-            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "store_dataset", "arguments": {"session_id": "", "source": "exp", "rows": []}}},  # empty session_id -> -32602
+            {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "store_dataset", "arguments": {"session_id": "", "source": "data_explorer", "rows": []}}},  # empty session_id -> -32602
         ]
         stdin_payload = "\n".join(json.dumps(r, ensure_ascii=False) for r in requests) + "\n"
         proc = subprocess.run(

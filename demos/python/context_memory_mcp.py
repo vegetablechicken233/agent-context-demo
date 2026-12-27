@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import sqlite3
 import sys
@@ -21,8 +22,8 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Protocol, Set, Tuple
 
 
-ALLOWED_NARROW_DIMENSIONS = frozenset({"store_id", "category_code", "tag"})
-ALLOWED_GROUP_BY_FIELDS = frozenset({"category_code", "store_id", "tag", "group_id"})
+ALLOWED_NARROW_DIMENSIONS = frozenset({"cluster_id", "category_code", "tag"})
+ALLOWED_GROUP_BY_FIELDS = frozenset({"category_code", "cluster_id", "tag", "group_id"})
 DEFAULT_TOKEN_BUDGET = 1200
 DEFAULT_MAX_ACTIVE_REFS = 6
 DEFAULT_MAX_ACTIVE_CONCLUSIONS = 8
@@ -102,6 +103,13 @@ def compute_record_hash(rows: List[Dict[str, Any]]) -> str:
     return digest[:16]
 
 
+def _round_half_away(value: float, digits: int) -> float:
+    scale = 10.0 ** digits
+    if value >= 0:
+        return math.floor(value * scale + 0.5) / scale
+    return -math.floor(-value * scale + 0.5) / scale
+
+
 def compute_reuse_state(
     filters_snapshot: Dict[str, Any],
     current_time_range: str,
@@ -113,7 +121,7 @@ def compute_reuse_state(
     Returns (reuse_state, stale):
     - ("exact", False): time_range and all filters match identically (strict type equality).
     - ("narrowed", False): same time_range, all snapshot filters preserved, and every added
-      dimension is in available_dimensions (subset of {store_id, category_code, tag}) with a
+      dimension is in available_dimensions (subset of {cluster_id, category_code, tag}) with a
       non-empty string scalar value.
     - ("incompatible", True): otherwise.
     """
@@ -349,7 +357,7 @@ class MemoryStore:
                 group_id TEXT NOT NULL,
                 category_code TEXT NOT NULL,
                 tags_json TEXT NOT NULL,
-                store_id TEXT NOT NULL,
+                cluster_id TEXT NOT NULL,
                 metrics_json TEXT NOT NULL
             )
             """
@@ -458,7 +466,7 @@ class MemoryStore:
         current_tokens = estimate_tokens(canonical_json(view))
         current_conclusion_tokens = sum(estimate_tokens(c.summary) for c in session.conclusions)
         raw_total = max(session.raw_cumulative_tokens, 1)
-        saving_ratio = round(1.0 - (current_tokens / raw_total), 4)
+        saving_ratio = _round_half_away(1.0 - (current_tokens / raw_total), 4)
         return {
             "current_memory_tokens": current_tokens,
             "raw_cumulative_tokens": session.raw_cumulative_tokens,
@@ -505,7 +513,7 @@ class MemoryStore:
         seen_ids: Set[str] = set()
         validated_rows: List[Dict[str, Any]] = []
         tag_counts: Dict[str, int] = {}
-        all_have_store_id = True
+        all_have_cluster_id = True
 
         for idx, row in enumerate(rows):
             if not isinstance(row, dict):
@@ -588,17 +596,17 @@ class MemoryStore:
                 }
 
             seen_ids.add(gid)
-            raw_store_id = row.get("store_id")
-            store_id = raw_store_id if isinstance(raw_store_id, str) else ""
-            if not store_id.strip():
-                all_have_store_id = False
+            raw_cluster_id = row.get("cluster_id")
+            cluster_id = raw_cluster_id if isinstance(raw_cluster_id, str) else ""
+            if not cluster_id.strip():
+                all_have_cluster_id = False
             metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
             validated_rows.append(
                 {
                     "group_id": gid,
                     "category_code": cat,
                     "tags": list(tags),
-                    "store_id": store_id,
+                    "cluster_id": cluster_id,
                     "metrics": dict(metrics),
                 }
             )
@@ -611,7 +619,7 @@ class MemoryStore:
 
         self._conn.executemany(
             """
-            INSERT INTO dataset_rows (session_id, ref_id, group_id, category_code, tags_json, store_id, metrics_json)
+            INSERT INTO dataset_rows (session_id, ref_id, group_id, category_code, tags_json, cluster_id, metrics_json)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
             [
@@ -621,7 +629,7 @@ class MemoryStore:
                     r["group_id"],
                     r["category_code"],
                     canonical_json(r["tags"]),
-                    r["store_id"],
+                    r["cluster_id"],
                     canonical_json(r["metrics"]),
                 )
                 for r in validated_rows
@@ -633,8 +641,8 @@ class MemoryStore:
         id_hash = compute_id_hash(sorted_ids)
         record_hash = compute_record_hash(validated_rows)
         available_dims: Set[str] = {"category_code", "tag"}
-        if all_have_store_id:
-            available_dims.add("store_id")
+        if all_have_cluster_id:
+            available_dims.add("cluster_id")
 
         snap = dict(filters_snapshot) if filters_snapshot is not None else self._current_snapshot(session)
         reuse_state, stale = compute_reuse_state(
@@ -862,7 +870,7 @@ class MemoryStore:
 
         cur = self._conn.execute(
             """
-            SELECT group_id, category_code, tags_json, store_id, metrics_json
+            SELECT group_id, category_code, tags_json, cluster_id, metrics_json
             FROM dataset_rows
             WHERE session_id = ? AND ref_id = ?
             ORDER BY group_id ASC
@@ -897,7 +905,7 @@ class MemoryStore:
                     "group_id": gid,
                     "category_code": cat,
                     "tags": tags,
-                    "store_id": db_row["store_id"],
+                    "cluster_id": db_row["cluster_id"],
                     "metrics": json.loads(db_row["metrics_json"]),
                 }
             )
@@ -943,15 +951,15 @@ class MemoryStore:
         allow_stale: bool,
         filter_category: Optional[str],
         filter_tag: Optional[str],
-        filter_store_id: Optional[str],
+        filter_cluster_id: Optional[str],
         turn: int,
         consumer_agent: str,
     ) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[Dict[str, Any]]]:
         eff_cat = filter_category
         eff_tag = filter_tag
-        eff_store = filter_store_id
+        eff_cluster = filter_cluster_id
         if allow_stale or header.reuse_state != "narrowed":
-            return eff_cat, eff_tag, eff_store, None
+            return eff_cat, eff_tag, eff_cluster, None
 
         cur_filters = session.user_requirement.get("filters", {})
         snap = header.filters_snapshot
@@ -970,12 +978,12 @@ class MemoryStore:
             if eff_tag and eff_tag != req_val:
                 return None, None, None, self._filter_conflict_error(session, header.ref_id, "tag", req_val, eff_tag, turn, consumer_agent)
             eff_tag = req_val
-        if "store_id" in added_dims:
-            req_val = str(added_dims["store_id"])
-            if eff_store and eff_store != req_val:
-                return None, None, None, self._filter_conflict_error(session, header.ref_id, "store_id", req_val, eff_store, turn, consumer_agent)
-            eff_store = req_val
-        return eff_cat, eff_tag, eff_store, None
+        if "cluster_id" in added_dims:
+            req_val = str(added_dims["cluster_id"])
+            if eff_cluster and eff_cluster != req_val:
+                return None, None, None, self._filter_conflict_error(session, header.ref_id, "cluster_id", req_val, eff_cluster, turn, consumer_agent)
+            eff_cluster = req_val
+        return eff_cat, eff_tag, eff_cluster, None
 
     def _filter_conflict_error(
         self,
@@ -1010,7 +1018,7 @@ class MemoryStore:
         intersect_ref_id: Optional[str] = None,
         filter_category: Optional[str] = None,
         filter_tag: Optional[str] = None,
-        filter_store_id: Optional[str] = None,
+        filter_cluster_id: Optional[str] = None,
         filter_group_ids: Optional[List[str]] = None,
         group_by: Optional[str] = None,
         limit: Optional[int] = None,
@@ -1099,7 +1107,7 @@ class MemoryStore:
                     "ok": False,
                     "blocked": False,
                     "error_code": "INVALID_GROUP_BY",
-                    "message": f"不支持的 group_by 字段: {group_by}，仅支持 category_code、store_id、tag、group_id",
+                    "message": f"不支持的 group_by 字段: {group_by}，仅支持 category_code、cluster_id、tag、group_id",
                 }
 
             rows, err = self._load_and_verify_rows(session, ref_id, allow_stale, turn, consumer_agent)
@@ -1108,8 +1116,8 @@ class MemoryStore:
             assert rows is not None
             src_header = session.all_data_refs[ref_id]
 
-            eff_cat, eff_tag, eff_store, conflict_err = self._resolve_narrowed_filters(
-                session, src_header, allow_stale, filter_category, filter_tag, filter_store_id, turn, consumer_agent
+            eff_cat, eff_tag, eff_cluster, conflict_err = self._resolve_narrowed_filters(
+                session, src_header, allow_stale, filter_category, filter_tag, filter_cluster_id, turn, consumer_agent
             )
             if conflict_err is not None:
                 return conflict_err
@@ -1123,8 +1131,8 @@ class MemoryStore:
                     return other_err
                 assert other_rows is not None
                 other_header = session.all_data_refs[intersect_ref_id]
-                eff_cat, eff_tag, eff_store, other_conflict = self._resolve_narrowed_filters(
-                    session, other_header, allow_stale, eff_cat, eff_tag, eff_store, turn, consumer_agent
+                eff_cat, eff_tag, eff_cluster, other_conflict = self._resolve_narrowed_filters(
+                    session, other_header, allow_stale, eff_cat, eff_tag, eff_cluster, turn, consumer_agent
                 )
                 if other_conflict is not None:
                     return other_conflict
@@ -1143,8 +1151,8 @@ class MemoryStore:
                 rows = [r for r in rows if r["category_code"] == eff_cat]
             if eff_tag:
                 rows = [r for r in rows if eff_tag in r["tags"]]
-            if eff_store:
-                rows = [r for r in rows if r["store_id"] == eff_store]
+            if eff_cluster:
+                rows = [r for r in rows if r["cluster_id"] == eff_cluster]
             if filter_group_ids:
                 allowed = set(filter_group_ids)
                 rows = [r for r in rows if r["group_id"] in allowed]
@@ -1168,14 +1176,17 @@ class MemoryStore:
                 for gval in sorted(buckets.keys()):
                     b_rows = buckets[gval]
                     n = len(b_rows)
-                    avg_resp = round(sum(float(x["metrics"].get("response_sec", 0)) for x in b_rows) / n, 2)
-                    avg_score = round(sum(float(x["metrics"].get("complaint_score", 0)) for x in b_rows) / n, 2)
-                    sum_amt = round(sum(float(x["metrics"].get("order_amount", 0)) for x in b_rows), 2)
+                    metric_sums: Dict[str, float] = {}
+                    for x in b_rows:
+                        for mk, mv in x["metrics"].items():
+                            if not isinstance(mv, bool) and isinstance(mv, (int, float)):
+                                metric_sums[mk] = metric_sums.get(mk, 0.0) + float(mv)
+                    avg_metrics = {mk: _round_half_away(metric_sums[mk] / n, 2) for mk in sorted(metric_sums.keys())}
+                    sum_metrics = {mk: _round_half_away(metric_sums[mk], 2) for mk in sorted(metric_sums.keys())}
                     grouped[gval] = {
                         "count": n,
-                        "avg_response_sec": avg_resp,
-                        "avg_complaint_score": avg_score,
-                        "sum_order_amount": sum_amt,
+                        "avg_metrics": avg_metrics,
+                        "sum_metrics": sum_metrics,
                     }
 
             derived_ref: Optional[Dict[str, Any]] = None
@@ -1191,8 +1202,8 @@ class MemoryStore:
                     derived_snap["category_code"] = eff_cat
                 if eff_tag:
                     derived_snap["tag"] = eff_tag
-                if eff_store:
-                    derived_snap["store_id"] = eff_store
+                if eff_cluster:
+                    derived_snap["cluster_id"] = eff_cluster
                 if filter_group_ids:
                     derived_snap["group_ids"] = sorted(set(filter_group_ids))
                 stored = self.store_dataset(
@@ -1328,9 +1339,9 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
                 "intersect_ref_id": {"type": "string"},
                 "filter_category": {"type": "string"},
                 "filter_tag": {"type": "string"},
-                "filter_store_id": {"type": "string"},
+                "filter_cluster_id": {"type": "string"},
                 "filter_group_ids": {"type": "array", "items": {"type": "string"}},
-                "group_by": {"type": "string", "enum": ["category_code", "store_id", "tag", "group_id"]},
+                "group_by": {"type": "string", "enum": ["category_code", "cluster_id", "tag", "group_id"]},
                 "limit": {"type": "integer"},
                 "save_as_ref": {"type": "boolean"},
                 "allow_stale": {"type": "boolean"},
@@ -1531,7 +1542,7 @@ class McpServer:
                 filter_tag, err = _opt_str(args, "filter_tag")
                 if err:
                     return self._rpc_err(req_id, -32602, err)
-                filter_store, err = _opt_str(args, "filter_store_id")
+                filter_cluster, err = _opt_str(args, "filter_cluster_id")
                 if err:
                     return self._rpc_err(req_id, -32602, err)
                 filter_gids, err = _opt_str_list(args, "filter_group_ids")
@@ -1575,7 +1586,7 @@ class McpServer:
                     intersect_ref_id=intersect_ref_id,
                     filter_category=filter_cat,
                     filter_tag=filter_tag,
-                    filter_store_id=filter_store,
+                    filter_cluster_id=filter_cluster,
                     filter_group_ids=filter_gids,
                     group_by=group_by,
                     limit=limit,

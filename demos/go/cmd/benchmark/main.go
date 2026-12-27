@@ -21,9 +21,9 @@ type Fixture struct {
 	SessionID          string                    `json:"session_id"`
 	InitialRequirement map[string]any            `json:"initial_requirement"`
 	MetricDefs         map[string]string         `json:"metric_defs"`
-	DatasetW51         []agentcontext.DatasetRow `json:"dataset_w51"`
-	QAViolationsW51    []agentcontext.DatasetRow `json:"qa_violations_w51"`
-	DatasetW52         []agentcontext.DatasetRow `json:"dataset_w52"`
+	DatasetT1          []agentcontext.DatasetRow `json:"dataset_t1"`
+	QualityResultsT1   []agentcontext.DatasetRow `json:"quality_results_t1"`
+	DatasetT2          []agentcontext.DatasetRow `json:"dataset_t2"`
 	InvalidRows        []agentcontext.DatasetRow `json:"invalid_rows"`
 	TurnConclusions    map[string]string         `json:"turn_conclusions"`
 }
@@ -112,7 +112,7 @@ func callTool(srv *agentcontext.McpServer, id int, name string, args map[string]
 }
 
 func runBaseline(f Fixture) map[string]any {
-	promptHistory := []string{agentcontext.CanonicalJSON(f.DatasetW51), f.TurnConclusions["turn_1"]}
+	promptHistory := []string{agentcontext.CanonicalJSON(f.DatasetT1), f.TurnConclusions["turn_1"]}
 	t1Tokens := 0
 	for _, x := range promptHistory {
 		t1Tokens += agentcontext.EstimateTokens(x)
@@ -126,7 +126,7 @@ func runBaseline(f Fixture) map[string]any {
 		overflowTurns++
 		budgetForRows := int(float64(workingContextLimit) * 0.35)
 		acc := 0
-		for _, row := range f.DatasetW51 {
+		for _, row := range f.DatasetT1 {
 			rt := agentcontext.EstimateTokens(agentcontext.CanonicalJSON(row.ToMap()))
 			if acc+rt > budgetForRows {
 				break
@@ -140,21 +140,21 @@ func runBaseline(f Fixture) map[string]any {
 		}
 		promptHistory = []string{agentcontext.CanonicalJSON(keptRows), string(t1Runes)}
 	} else {
-		keptRows = append(keptRows, f.DatasetW51...)
+		keptRows = append(keptRows, f.DatasetT1...)
 		effectiveTurns++
 	}
 
-	matchedIDs, matchedTags := countMatchingDatasetRows(keptRows, f.DatasetW51)
-	idRet := math.Round((float64(matchedIDs)/float64(len(f.DatasetW51)))*10000) / 10000
-	tagInt := math.Round((float64(matchedTags)/float64(len(f.DatasetW51)))*10000) / 10000
+	matchedIDs, matchedTags := countMatchingDatasetRows(keptRows, f.DatasetT1)
+	idRet := math.Round((float64(matchedIDs)/float64(len(f.DatasetT1)))*10000) / 10000
+	tagInt := math.Round((float64(matchedTags)/float64(len(f.DatasetT1)))*10000) / 10000
 
 	for _, k := range []string{"turn_2", "turn_3", "turn_4", "turn_5"} {
 		promptHistory = append(promptHistory, f.TurnConclusions[k])
 	}
 	effectiveTurns += 2
-	promptHistory = []string{"[自由摘要] 华东区存在物流延迟、退款纠纷与服务态度投诉，已定位部分门店违规。", promptHistory[len(promptHistory)-2], promptHistory[len(promptHistory)-1]}
+	promptHistory = []string{"[自由摘要] 周期 T1 存在流程问题、规则问题与服务问题三类聚类，已筛选部分质检异常群组。", promptHistory[len(promptHistory)-2], promptHistory[len(promptHistory)-1]}
 
-	t6Tokens := agentcontext.EstimateTokens(agentcontext.CanonicalJSON(f.DatasetW52))
+	t6Tokens := agentcontext.EstimateTokens(agentcontext.CanonicalJSON(f.DatasetT2))
 	for _, x := range promptHistory {
 		t6Tokens += agentcontext.EstimateTokens(x)
 	}
@@ -166,20 +166,20 @@ func runBaseline(f Fixture) map[string]any {
 	}
 
 	hasT1Raw := false
-	hasStore := false
-	hasFix := false
+	hasCluster02 := false
+	hasAdvice := false
 	for _, x := range promptHistory {
 		if x == f.TurnConclusions["turn_1"] {
 			hasT1Raw = true
 		}
-		if strings.Contains(x, "门店") {
-			hasStore = true
+		if strings.Contains(x, "CLUSTER_02") {
+			hasCluster02 = true
 		}
-		if strings.Contains(x, "整改") {
-			hasFix = true
+		if strings.Contains(x, "处理建议") {
+			hasAdvice = true
 		}
 	}
-	checks := []bool{len(keptRows) == len(f.DatasetW51), false, hasT1Raw, hasStore, hasFix}
+	checks := []bool{len(keptRows) == len(f.DatasetT1), false, hasT1Raw, hasCluster02, hasAdvice}
 	passedChecks := 0
 	for _, ok := range checks {
 		if ok {
@@ -220,13 +220,13 @@ func main() {
 	assertTrue(listResp["result"] != nil, "tools/list failed")
 
 	// Ground truth subsets computed from fixture
-	qaMap := make(map[string]agentcontext.DatasetRow, len(f.QAViolationsW51))
-	for _, r := range f.QAViolationsW51 {
+	qaMap := make(map[string]agentcontext.DatasetRow, len(f.QualityResultsT1))
+	for _, r := range f.QualityResultsT1 {
 		qaMap[r.GroupID] = r
 	}
 	expectedRef03 := make([]agentcontext.DatasetRow, 0)
-	for _, r := range f.DatasetW51 {
-		if q, ok := qaMap[r.GroupID]; ok && containsStr(r.Tags, "服务态度") {
+	for _, r := range f.DatasetT1 {
+		if q, ok := qaMap[r.GroupID]; ok && containsStr(r.Tags, "服务问题") {
 			merged := append([]string{}, r.Tags...)
 			for _, t := range q.Tags {
 				if !containsStr(merged, t) {
@@ -238,15 +238,15 @@ func main() {
 			expectedRef03 = append(expectedRef03, nr)
 		}
 	}
-	expectedT4SH01 := make([]agentcontext.DatasetRow, 0)
+	expectedT4Cluster02 := make([]agentcontext.DatasetRow, 0)
 	for _, r := range expectedRef03 {
-		if r.StoreID == "STORE-SH-01" {
-			expectedT4SH01 = append(expectedT4SH01, r)
+		if r.ClusterID == "CLUSTER_02" {
+			expectedT4Cluster02 = append(expectedT4Cluster02, r)
 		}
 	}
 	expectedT7Service := make([]agentcontext.DatasetRow, 0)
-	for _, r := range f.DatasetW52 {
-		if containsStr(r.Tags, "服务态度") {
+	for _, r := range f.DatasetT2 {
+		if containsStr(r.Tags, "服务问题") {
 			expectedT7Service = append(expectedT7Service, r)
 		}
 	}
@@ -262,6 +262,7 @@ func main() {
 	handoffRecTotal, handoffExpTotal := 0, 0
 	followupPassed, followupTotal := 0, 0
 	refHashes := map[string]string{}
+	refRecordHashes := map[string]string{}
 
 	recordTurnTokens := func(res map[string]any) {
 		m := res["metrics"].(map[string]any)
@@ -285,20 +286,21 @@ func main() {
 	assertTrue(r1Init["ok"].(bool), "turn 1 req sync")
 
 	st1 := callTool(srv, nextID(), "store_dataset", map[string]any{
-		"session_id": sid, "source": "data_explorer_agent", "rows": f.DatasetW51, "turn": 1,
+		"session_id": sid, "source": "data_explorer", "rows": f.DatasetT1, "turn": 1,
 	})
 	assertTrue(st1["ok"].(bool), "turn 1 store_dataset")
 	ref1 := st1["ref"].(map[string]any)
-	assertTrue(ref1["ref_id"] == "ref_01" && ref1["count"] == len(f.DatasetW51) && ref1["reuse_state"] == "exact" && !ref1["stale"].(bool), "ref_01 header")
+	assertTrue(ref1["ref_id"] == "ref_01" && ref1["count"] == len(f.DatasetT1) && ref1["reuse_state"] == "exact" && !ref1["stale"].(bool), "ref_01 header")
 	refHashes["ref_01"] = ref1["id_hash"].(string)
+	refRecordHashes["ref_01"] = ref1["record_hash"].(string)
 
 	sync1 := callTool(srv, nextID(), "sync_memory", map[string]any{
 		"session_id":      sid,
 		"turn":            1,
 		"conclusion_text": f.TurnConclusions["turn_1"],
 		"refs":            []string{"ref_01"},
-		"tags":            []string{"物流延迟", "退款纠纷", "服务态度"},
-		"trace_step":      map[string]any{"step": "turn-1 data_explorer_agent -> ref_01 (500 rows, ok)"},
+		"tags":            []string{"流程问题", "规则问题", "服务问题"},
+		"trace_step":      map[string]any{"step": "turn-1 data_explorer -> ref_01 (500 rows, ok)"},
 		"token_budget":    memoryTokenBudget,
 	})
 	recordTurnTokens(sync1)
@@ -306,41 +308,42 @@ func main() {
 
 	// Turn 2
 	qaIn := callTool(srv, nextID(), "retrieve_memory", map[string]any{
-		"session_id": sid, "mode": "dataset", "ref_id": "ref_01", "consumer_agent": "qa_agent", "turn": 2,
+		"session_id": sid, "mode": "dataset", "ref_id": "ref_01", "consumer_agent": "quality_inspector", "turn": 2,
 	})
-	assertTrue(qaIn["ok"].(bool) && qaIn["integrity_verified"].(bool), "qa read ref_01")
-	mID, mTag := countMatchingMapRows(qaIn["rows"].([]any), f.DatasetW51)
+	assertTrue(qaIn["ok"].(bool) && qaIn["integrity_verified"].(bool), "quality_inspector read ref_01")
+	mID, mTag := countMatchingMapRows(qaIn["rows"].([]any), f.DatasetT1)
 	idMatchedTotal += mID
-	idExpectedTotal += len(f.DatasetW51)
+	idExpectedTotal += len(f.DatasetT1)
 	tagMatchedTotal += mTag
-	tagExpectedTotal += len(f.DatasetW51)
+	tagExpectedTotal += len(f.DatasetT1)
 	handoffRecTotal += mID
-	handoffExpTotal += len(f.DatasetW51)
+	handoffExpTotal += len(f.DatasetT1)
 
 	st2 := callTool(srv, nextID(), "store_dataset", map[string]any{
-		"session_id": sid, "source": "qa_agent", "rows": f.QAViolationsW51, "turn": 2,
+		"session_id": sid, "source": "quality_inspector", "rows": f.QualityResultsT1, "turn": 2,
 	})
 	ref2 := st2["ref"].(map[string]any)
 	assertTrue(ref2["ref_id"] == "ref_02", "ref_02 header")
 	refHashes["ref_02"] = ref2["id_hash"].(string)
+	refRecordHashes["ref_02"] = ref2["record_hash"].(string)
 
 	sync2 := callTool(srv, nextID(), "sync_memory", map[string]any{
 		"session_id":      sid,
 		"turn":            2,
 		"conclusion_text": f.TurnConclusions["turn_2"],
 		"refs":            []string{"ref_01", "ref_02"},
-		"tags":            []string{"质检违规", "服务态度", "物流延迟", "退款纠纷"},
-		"trace_step":      map[string]any{"step": "turn-2 qa_agent ref_01 -> ref_02 (180 violations, ok)"},
+		"tags":            []string{"质检异常", "服务问题", "流程问题", "规则问题"},
+		"trace_step":      map[string]any{"step": "turn-2 quality_inspector ref_01 -> ref_02 (180 rows, ok)"},
 		"token_budget":    memoryTokenBudget,
 	})
 	recordTurnTokens(sync2)
 	effectiveTurns++
 
-	// Turn 3: Narrow requirement to tag=服务态度; derive ref_03
+	// Turn 3: Narrow requirement to tag=服务问题; derive ref_03
 	sync3Req := callTool(srv, nextID(), "sync_memory", map[string]any{
 		"session_id":        sid,
 		"turn":              3,
-		"requirement_patch": map[string]any{"filters": map[string]any{"tag": "服务态度"}},
+		"requirement_patch": map[string]any{"filters": map[string]any{"tag": "服务问题"}},
 		"token_budget":      memoryTokenBudget,
 	})
 	refs3Req := sync3Req["session_memory"].(map[string]any)["data_refs"].(map[string]any)
@@ -354,16 +357,17 @@ func main() {
 		"mode":             "dataset",
 		"ref_id":           "ref_01",
 		"intersect_ref_id": "ref_02",
-		"filter_tag":       "服务态度",
-		"group_by":         "store_id",
+		"filter_tag":       "服务问题",
+		"group_by":         "cluster_id",
 		"save_as_ref":      true,
-		"consumer_agent":   "perception_agent",
+		"consumer_agent":   "perception_analyzer",
 		"turn":             3,
 	})
 	assertTrue(percIn["ok"].(bool), "turn 3 intersection")
 	ref3 := percIn["derived_ref"].(map[string]any)
-	assertTrue(ref3["ref_id"] == "ref_03" && len(percIn["grouped"].(map[string]any)) == 5, "ref_03 derived")
+	assertTrue(ref3["ref_id"] == "ref_03" && len(percIn["grouped"].(map[string]any)) == 3, "ref_03 derived")
 	refHashes["ref_03"] = ref3["id_hash"].(string)
+	refRecordHashes["ref_03"] = ref3["record_hash"].(string)
 	mID, mTag = countMatchingMapRows(percIn["rows"].([]any), expectedRef03)
 	idMatchedTotal += mID
 	idExpectedTotal += len(expectedRef03)
@@ -377,22 +381,22 @@ func main() {
 		"turn":            3,
 		"conclusion_text": f.TurnConclusions["turn_3"],
 		"refs":            []string{"ref_03"},
-		"tags":            []string{"服务态度", "质检违规"},
-		"trace_step":      map[string]any{"step": "turn-3 perception_agent ref_01∩ref_02 -> ref_03 (70 rows, 5 stores)"},
+		"tags":            []string{"服务问题", "质检异常"},
+		"trace_step":      map[string]any{"step": "turn-3 perception_analyzer ref_01∩ref_02 -> ref_03 (75 rows, 3 clusters)"},
 		"token_budget":    memoryTokenBudget,
 	})
 	recordTurnTokens(sync3)
 	effectiveTurns++
 
-	// Turn 4: Narrow further to store_id=STORE-SH-01; auto-enforces without explicit filter_store_id
+	// Turn 4: Narrow further to cluster_id=CLUSTER_02; auto-enforces without explicit filter_cluster_id
 	sync4 := callTool(srv, nextID(), "sync_memory", map[string]any{
 		"session_id":        sid,
 		"turn":              4,
-		"requirement_patch": map[string]any{"filters": map[string]any{"store_id": "STORE-SH-01"}},
+		"requirement_patch": map[string]any{"filters": map[string]any{"cluster_id": "CLUSTER_02"}},
 		"conclusion_text":   f.TurnConclusions["turn_4"],
 		"refs":              []string{"ref_03"},
-		"tags":              []string{"服务态度", "晚高峰"},
-		"trace_step":        map[string]any{"step": "turn-4 perception_agent narrowed store_id=STORE-SH-01"},
+		"tags":              []string{"服务问题", "CLUSTER_02"},
+		"trace_step":        map[string]any{"step": "turn-4 perception_analyzer narrowed cluster_id=CLUSTER_02"},
 		"token_budget":      memoryTokenBudget,
 	})
 	ref3State := sync4["session_memory"].(map[string]any)["data_refs"].(map[string]any)["ref_03"].(map[string]any)
@@ -402,12 +406,12 @@ func main() {
 		"session_id":     sid,
 		"mode":           "dataset",
 		"ref_id":         "ref_03",
-		"consumer_agent": "perception_agent",
+		"consumer_agent": "perception_analyzer",
 		"turn":           4,
 	})
-	mID, _ = countMatchingMapRows(drill4["rows"].([]any), expectedT4SH01)
+	mID, _ = countMatchingMapRows(drill4["rows"].([]any), expectedT4Cluster02)
 	followupTotal++
-	if drill4["ok"].(bool) && mID == len(expectedT4SH01) && drill4["count"] == len(expectedT4SH01) {
+	if drill4["ok"].(bool) && mID == len(expectedT4Cluster02) && drill4["count"] == len(expectedT4Cluster02) {
 		followupPassed++
 	}
 	recordTurnTokens(sync4)
@@ -419,8 +423,8 @@ func main() {
 		"turn":            5,
 		"conclusion_text": f.TurnConclusions["turn_5"],
 		"refs":            []string{"ref_01", "ref_02", "ref_03"},
-		"tags":            []string{"服务态度", "整改方案"},
-		"trace_step":      map[string]any{"step": "turn-5 orchestrator_agent generated action plan"},
+		"tags":            []string{"服务问题", "处理建议"},
+		"trace_step":      map[string]any{"step": "turn-5 orchestrator generated recommendations"},
 		"token_budget":    memoryTokenBudget,
 	})
 	recordTurnTokens(sync5)
@@ -435,8 +439,8 @@ func main() {
 		"session_id": sid,
 		"turn":       6,
 		"requirement_patch": map[string]any{
-			"time_range": "2026-W52",
-			"filters":    map[string]any{"tag": nil, "store_id": nil},
+			"time_range": "T2",
+			"filters":    map[string]any{"tag": nil, "cluster_id": nil},
 		},
 		"token_budget": memoryTokenBudget,
 	})
@@ -447,7 +451,7 @@ func main() {
 	}
 
 	staleAttempt := callTool(srv, nextID(), "retrieve_memory", map[string]any{
-		"session_id": sid, "mode": "dataset", "ref_id": "ref_01", "consumer_agent": "orchestrator_agent", "turn": 6,
+		"session_id": sid, "mode": "dataset", "ref_id": "ref_01", "consumer_agent": "orchestrator", "turn": 6,
 	})
 	followupTotal++
 	if !staleAttempt["ok"].(bool) && staleAttempt["blocked"].(bool) && staleAttempt["error_code"] == "STALE_DATA_REF" {
@@ -455,19 +459,20 @@ func main() {
 	}
 
 	st6 := callTool(srv, nextID(), "store_dataset", map[string]any{
-		"session_id": sid, "source": "data_explorer_agent", "rows": f.DatasetW52, "turn": 6,
+		"session_id": sid, "source": "data_explorer", "rows": f.DatasetT2, "turn": 6,
 	})
 	ref4 := st6["ref"].(map[string]any)
 	assertTrue(ref4["ref_id"] == "ref_04" && ref4["reuse_state"] == "exact" && !ref4["stale"].(bool), "ref_04 header")
 	refHashes["ref_04"] = ref4["id_hash"].(string)
+	refRecordHashes["ref_04"] = ref4["record_hash"].(string)
 
 	sync6 := callTool(srv, nextID(), "sync_memory", map[string]any{
 		"session_id":      sid,
 		"turn":            6,
 		"conclusion_text": f.TurnConclusions["turn_6"],
 		"refs":            []string{"ref_04"},
-		"tags":            []string{"物流延迟", "服务态度", "退款纠纷"},
-		"trace_step":      map[string]any{"step": "turn-6 data_explorer_agent recomputed W52 -> ref_04 (320 rows)"},
+		"tags":            []string{"流程问题", "服务问题", "规则问题"},
+		"trace_step":      map[string]any{"step": "turn-6 data_explorer recomputed T2 -> ref_04 (320 rows)"},
 		"token_budget":    memoryTokenBudget,
 	})
 	recordTurnTokens(sync6)
@@ -502,7 +507,7 @@ func main() {
 	secondTag := strings.SplitN(secondCatTag, ":", 2)[1]
 
 	drill7 := callTool(srv, nextID(), "retrieve_memory", map[string]any{
-		"session_id": sid, "mode": "dataset", "ref_id": "ref_04", "filter_tag": secondTag, "group_by": "store_id", "consumer_agent": "orchestrator_agent", "turn": 7,
+		"session_id": sid, "mode": "dataset", "ref_id": "ref_04", "filter_tag": secondTag, "group_by": "cluster_id", "consumer_agent": "orchestrator", "turn": 7,
 	})
 	mID, mTag = countMatchingMapRows(drill7["rows"].([]any), expectedT7Service)
 	idMatchedTotal += mID
@@ -512,12 +517,12 @@ func main() {
 	handoffRecTotal += mID
 	handoffExpTotal += len(expectedT7Service)
 	followupTotal++
-	if secondCatTag == "CAT_SERVICE:服务态度" && mID == len(expectedT7Service) {
+	if secondCatTag == "CAT_SERVICE:服务问题" && mID == len(expectedT7Service) {
 		followupPassed++
 	}
 
 	rawRecall := callTool(srv, nextID(), "retrieve_memory", map[string]any{
-		"session_id": sid, "mode": "conclusion", "raw_key": "raw_turn_1_1", "consumer_agent": "orchestrator_agent", "turn": 7,
+		"session_id": sid, "mode": "conclusion", "raw_key": "raw_turn_1_1", "consumer_agent": "orchestrator", "turn": 7,
 	})
 	followupTotal++
 	if rawRecall["ok"].(bool) && rawRecall["raw_text"] == f.TurnConclusions["turn_1"] {
@@ -529,8 +534,8 @@ func main() {
 		"turn":            7,
 		"conclusion_text": f.TurnConclusions["turn_7"],
 		"refs":            []string{"ref_04"},
-		"tags":            []string{"服务态度"},
-		"trace_step":      map[string]any{"step": "turn-7 orchestrator_agent resolved 2nd category + raw_turn_1_1"},
+		"tags":            []string{"服务问题"},
+		"trace_step":      map[string]any{"step": "turn-7 orchestrator resolved 2nd category + raw_turn_1_1"},
 		"token_budget":    memoryTokenBudget,
 	})
 	recordTurnTokens(sync7)
@@ -538,13 +543,13 @@ func main() {
 
 	// Turn 8
 	badStore := callTool(srv, nextID(), "store_dataset", map[string]any{
-		"session_id": sid, "source": "data_explorer_agent", "rows": f.InvalidRows, "turn": 8,
+		"session_id": sid, "source": "data_explorer", "rows": f.InvalidRows, "turn": 8,
 	})
 	assertTrue(!badStore["ok"].(bool) && badStore["blocked"].(bool) && badStore["error_code"] == "INTEGRITY_INVALID_ROW", "invalid row blocked")
 
 	store.CorruptDatasetForTest(sid, "ref_04")
 	tamperRead := callTool(srv, nextID(), "retrieve_memory", map[string]any{
-		"session_id": sid, "mode": "dataset", "ref_id": "ref_04", "consumer_agent": "perception_agent", "turn": 8,
+		"session_id": sid, "mode": "dataset", "ref_id": "ref_04", "consumer_agent": "perception_analyzer", "turn": 8,
 	})
 	assertTrue(!tamperRead["ok"].(bool) && tamperRead["blocked"].(bool) && tamperRead["error_code"] == "INTEGRITY_CHECKSUM_MISMATCH", "checksum mismatch blocked")
 	effectiveTurns++
@@ -595,6 +600,7 @@ func main() {
 	fmt.Printf("  stale_block_count          : %d\n", finalMetrics["stale_block_count"].(int))
 	for _, rid := range []string{"ref_01", "ref_02", "ref_03", "ref_04"} {
 		fmt.Printf("  %s.id_hash             : %s\n", rid, refHashes[rid])
+		fmt.Printf("  %s.record_hash         : %s\n", rid, refRecordHashes[rid])
 	}
 	fmt.Println("\nALL 6 ACCEPTANCE ASSERTIONS PASSED.")
 }
